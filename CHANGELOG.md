@@ -2,9 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+<a name="2.5.0"></a>
+
+# 2.5.0 (Unreleased)
+
+🐛 Bug Fixes
+
+- Fixed (RSSL-12685): `Multicast` no longer loses rows when a linked component is busy. It used a
+  `BroadcastBlock`, which keeps only the latest row for a target that postpones it, so `Multicast` in
+  front of a batch destination slower than the source delivered a fraction of the rows. Every
+  `LinkTo` now gets its own output buffer, and each row is cloned into every output whose predicate
+  it matches. The rows a slow destination has not taken yet wait in memory. `LinkTo` on a `Pipeline`
+  links its last step, so a pipeline that ends with `Multicast` still gives every row to each target.
+
 <a name="2.4.0"></a>
 
-# 2.4.0 (Unreleased)
+# 2.4.0 (2026-11-17)
 
 ✨ Features
 

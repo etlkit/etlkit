@@ -2,9 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+<a name="2.5.0"></a>
+
+# 2.5.0 (Unreleased)
+
+🐛 Bug Fixes
+
+- Fixed (RSSL-12688): `CrossJoin` fails its output when its passing input or `CrossJoinFunc` fails. The
+  destination used to complete successfully with part of the rows.
+
 <a name="2.4.0"></a>
 
-# 2.4.0 (Unreleased)
+# 2.4.0 (2026-11-17)
 
 ✨ Features
 

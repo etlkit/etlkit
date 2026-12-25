@@ -1,9 +1,7 @@
 using System.Threading;
-
-using EtlKit.Primitives;
-
+using System.Threading.Tasks.Dataflow;
 using EtlKit.Common.DataFlow;
-
+using EtlKit.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace EtlKit.DataFlow
@@ -50,7 +48,7 @@ namespace EtlKit.DataFlow
             InMemoryTarget = new MemoryDestination<TInput1>(this);
             PassingTarget = new CustomDestination<TInput2>(this, CrossJoinData)
             {
-                OnCompletion = () => Buffer.Complete(),
+                OnCompletion = CompleteOutput,
             };
         }
 
@@ -58,6 +56,16 @@ namespace EtlKit.DataFlow
             : this()
         {
             CrossJoinFunc = crossJoinFunc;
+        }
+
+        // The output ends the way the passing input ended, so a failed input fails the flow.
+        private void CompleteOutput()
+        {
+            var input = PassingTarget.TargetBlock.Completion;
+            if (input.IsFaulted)
+                ((IDataflowBlock)Buffer).Fault(input.Exception!.InnerException!);
+            else
+                Buffer.Complete();
         }
 
         private void CrossJoinData(TInput2 passingRow)

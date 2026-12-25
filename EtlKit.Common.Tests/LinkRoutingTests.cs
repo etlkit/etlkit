@@ -1,0 +1,139 @@
+using EtlKit.Common.DataFlow;
+using EtlKit.DataFlow;
+using Xunit;
+
+namespace EtlKit.Common.Tests;
+
+/// <summary>
+/// A component gives each row to the first link whose predicate the row matches, and a row that
+/// cannot be delivered fails the flow.
+/// </summary>
+public class LinkRoutingTests
+{
+    private const int RowCount = 20_000;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    // RSSL-12686: a row batch transformation holds a bounded number of rows while it processes a
+    // batch and postpones the rest; the postponed rows must not go to a later link.
+    [Fact]
+    public async Task FirstMatchingTargetIsBusy_RowsWaitForIt()
+    {
+        var source = new MemorySource<int>(Enumerable.Range(0, RowCount));
+        var busy = new SlowBatchTransformation { BatchSize = 100 };
+        var even = new MemoryDestination<int>();
+        var byThree = new MemoryDestination<int>();
+        var rest = new MemoryDestination<int>();
+        source.LinkTo(busy, row => row % 2 == 0);
+        source.LinkTo(byThree, row => row % 3 == 0);
+        source.LinkTo(rest);
+        busy.LinkTo(even);
+
+        source.Execute();
+        await even.Completion.WaitAsync(Timeout);
+        await byThree.Completion.WaitAsync(Timeout);
+        await rest.Completion.WaitAsync(Timeout);
+
+        var all = Enumerable.Range(0, RowCount).ToList();
+        Assert.Equal(all.Where(row => row % 2 == 0), even.Data);
+        Assert.Equal(all.Where(row => row % 2 != 0 && row % 3 == 0), byThree.Data);
+        Assert.Equal(all.Where(row => row % 2 != 0 && row % 3 != 0), rest.Data);
+    }
+
+    // RSSL-12686
+    [Fact]
+    public async Task OneTargetFails_OtherTargetOfTheSameSourceFailsWithItsError()
+    {
+        var source = new MemorySource<int>(Enumerable.Range(0, RowCount));
+        var failing = new FailingBatchDestination { BatchSize = 100 };
+        var healthy = new MemoryDestination<int>();
+        source.LinkTo(failing, row => row % 2 == 0);
+        source.LinkTo(healthy, row => row % 2 != 0);
+
+        source.Execute();
+
+        await AssertFailsWith(FailingBatchDestination.ErrorMessage, healthy.Completion);
+        await AssertFailsWith(FailingBatchDestination.ErrorMessage, failing.Completion);
+    }
+
+    // The failure of one multicast output passes through the multicast to its other outputs.
+    [Fact]
+    public async Task OneTargetOfMulticastFails_OtherTargetFailsWithItsError()
+    {
+        var multicast = new Multicast<Row>();
+        var failing = new FailingBatchDestination<Row> { BatchSize = 1 };
+        var healthy = new MemoryDestination<Row>();
+        var source = new MemorySource<Row>(RowsUntil(healthy.Completion));
+        source.LinkTo(multicast);
+        multicast.LinkTo(failing);
+        multicast.LinkTo(healthy);
+
+        source.Execute();
+
+        await AssertFailsWith(FailingBatchDestination.ErrorMessage, healthy.Completion);
+    }
+
+    // RSSL-12686
+    [Fact]
+    public async Task RowMatchesNoLink_EveryTargetFailsWithTheCause()
+    {
+        var source = new MemorySource<int>(Enumerable.Range(-1, 3));
+        var positive = new MemoryDestination<int>();
+        var negative = new MemoryDestination<int>();
+        source.LinkTo(positive, row => row > 0);
+        source.LinkTo(negative, row => row < 0);
+
+        source.Execute();
+
+        var cause = $"A row of {source.TaskName} matched no link.";
+        await AssertFailsWith(cause, positive.Completion);
+        await AssertFailsWith(cause, negative.Completion);
+    }
+
+    private static async Task AssertFailsWith(string message, Task completion)
+    {
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => completion.WaitAsync(Timeout));
+        Assert.StartsWith(message, error.GetBaseException().Message);
+    }
+
+    private static IEnumerable<Row> RowsUntil(Task completion)
+    {
+        var deadline = DateTime.UtcNow + Timeout;
+        while (!completion.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            yield return new Row();
+            Thread.Sleep(1);
+        }
+    }
+
+    public class Row
+    {
+        public int Id { get; set; }
+    }
+
+    private sealed class SlowBatchTransformation : RowBatchTransformation<int, int>
+    {
+        public SlowBatchTransformation()
+        {
+            BatchTransform = batch =>
+            {
+                Thread.Sleep(1);
+                return batch;
+            };
+        }
+    }
+
+    private class FailingBatchDestination<T> : DataFlowBatchDestination<T>
+    {
+        protected override void PrepareWrite() { }
+
+        protected override void TryBulkInsertData(T[] data) =>
+            throw new InvalidOperationException(FailingBatchDestination.ErrorMessage);
+
+        protected override void FinishWrite() { }
+    }
+
+    private sealed class FailingBatchDestination : FailingBatchDestination<int>
+    {
+        public const string ErrorMessage = "Write failed.";
+    }
+}

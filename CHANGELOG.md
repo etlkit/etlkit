@@ -14,6 +14,11 @@ All notable changes to this project will be documented in this file.
   `LinkTo` now gets its own output buffer, and each row is cloned into every output whose predicate
   it matches. The rows a slow destination has not taken yet wait in memory. `LinkTo` on a `Pipeline`
   links its last step, so a pipeline that ends with `Multicast` still gives every row to each target.
+- Fixed (RSSL-12686): a row goes to the first link whose predicate it matches, and to no other. A row
+  that a busy target postponed used to go to the next link, such as a `VoidDestination`.
+- Fixed (RSSL-12686): a failed component fails the flow. The component before it fails with the same
+  error, and so do the other components linked to it; they used to wait forever. A row that matches
+  no link fails the flow as well, with an error that names the component it came from.
 
 <a name="2.4.0"></a>
 

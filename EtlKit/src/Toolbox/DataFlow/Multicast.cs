@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
@@ -131,7 +132,14 @@ namespace EtlKit.DataFlow
                 .Where(output => output.Filter is null || output.Filter(row))
                 .Select(output => output.Buffer);
             foreach (var buffer in matching)
-                buffer.Post(Clone(row));
+            {
+                // An output declines rows only after it was faulted, which happens when its target
+                // fails. Faulting the input then passes the failure to the multicast's source.
+                if (!buffer.Post(Clone(row)) && buffer.Completion.IsFaulted)
+                    ExceptionDispatchInfo
+                        .Capture(buffer.Completion.Exception!.InnerException!)
+                        .Throw();
+            }
         }
 
         private void CompleteOutputs(Task inputCompletion)

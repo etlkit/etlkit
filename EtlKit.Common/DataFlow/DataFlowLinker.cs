@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
 using EtlKit.Common.ControlFlow;
 using EtlKit.Primitives;
@@ -45,8 +47,7 @@ namespace EtlKit.Common.DataFlow
         /// <inheritdoc cref="IDataFlowLinkSource{TOutput}.LinkTo{TConvert}(IDataFlowLinkTarget{TOutput})" />
         public IDataFlowLinkSource<TConvert> LinkTo<TConvert>(IDataFlowLinkTarget<TOutput> target)
         {
-            SourceBlock.LinkTo(target.TargetBlock);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            AddLink(target, null);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to: {target.TaskName}",
@@ -71,8 +72,7 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> predicate
         )
         {
-            SourceBlock.LinkTo(target.TargetBlock, predicate);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            AddLink(target, predicate);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to (with predicate): {target.TaskName}!",
@@ -99,8 +99,7 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> rowsIntoVoid
         )
         {
-            SourceBlock.LinkTo(target.TargetBlock, rowsToKeep);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            AddLink(target, rowsToKeep);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to (with predicate): {target.TaskName}!",
@@ -111,13 +110,10 @@ namespace EtlKit.Common.DataFlow
                     ControlFlow.ControlFlow.CurrentLoadProcess?.Id
                 );
 
-            var voidTarget = new VoidDestination<TOutput>();
-            SourceBlock.LinkTo(voidTarget.TargetBlock, rowsIntoVoid);
-            voidTarget.AddPredecessorCompletion(SourceBlock.Completion);
+            LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName).AddRoute(null, rowsIntoVoid);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
-                    CallingTask.TaskName
-                        + " was also linked to: VoidDestination to ignore certain rows!",
+                    CallingTask.TaskName + " discards the rows that match rowsIntoVoid!",
                     CallingTask.TaskType,
                     "LOG",
                     CallingTask.TaskHash,
@@ -126,6 +122,52 @@ namespace EtlKit.Common.DataFlow
                 );
 
             return target as IDataFlowLinkSource<TConvert>;
+        }
+
+        /// <summary>
+        /// Adds <paramref name="target"/> as the next link of <see cref="SourceBlock"/>: a row that
+        /// matches <paramref name="predicate"/> (any row if it is <c>null</c>) and no earlier link goes
+        /// to it, see <see cref="LinkRouter{T}"/>. The target completes once every row has been
+        /// delivered.
+        /// </summary>
+        private void AddLink(IDataFlowLinkTarget<TOutput> target, Predicate<TOutput> predicate)
+        {
+            var router = LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName);
+            router.AddRoute(target.TargetBlock, predicate);
+            FaultSourceWhenTargetFaults(SourceBlock, target.TargetBlock);
+            target.AddPredecessorCompletion(router.Completion);
+        }
+
+        /// <summary>
+        /// Applies the rule every link follows when its target fails: the source is faulted with
+        /// the target's error. A faulted target declines every further row, and <paramref name="source"/>
+        /// would otherwise never complete. The fault reaches every other target linked to
+        /// <paramref name="source"/>, which then fails instead of waiting forever.
+        /// </summary>
+        /// <param name="source">The block the rows come from.</param>
+        /// <param name="target">The block the rows go to. The inputs of a join block have no
+        /// completion of their own; for them nothing is done.</param>
+        public static void FaultSourceWhenTargetFaults(
+            ISourceBlock<TOutput> source,
+            ITargetBlock<TOutput> target
+        )
+        {
+            Task targetCompletion;
+            try
+            {
+                targetCompletion = target.Completion;
+            }
+            catch (NotSupportedException)
+            {
+                return;
+            }
+
+            targetCompletion.ContinueWith(
+                t => source.Fault(t.Exception!.InnerException!),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         }
     }
 }

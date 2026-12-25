@@ -109,7 +109,7 @@ public partial class KafkaJsonSourceTests : IClassFixture<KafkaFixture>
                 It.IsAny<bool>()
             )
         );
-        dynamic result = block.Invocations[0].Arguments[1];
+        dynamic result = FirstOfferedRow(block);
         Assert.Equivalent(
             new Dictionary<string, object?>()
             {
@@ -404,6 +404,13 @@ public partial class KafkaJsonSourceTests : IClassFixture<KafkaFixture>
         target.Setup(t => t.TargetBlock).Returns(block.Object);
         return (block, target);
     }
+
+    private static object FirstOfferedRow(Mock<ITargetBlock<ExpandoObject>> block) =>
+        block
+            .Invocations.First(invocation =>
+                invocation.Method.Name == nameof(ITargetBlock<ExpandoObject>.OfferMessage)
+            )
+            .Arguments[1];
 
     private IEnumerable<string> ConsumeJson(
         bool enablePartitionEof,

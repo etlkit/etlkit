@@ -133,9 +133,40 @@ namespace EtlKit.Common.DataFlow
         private void AddLink(IDataFlowLinkTarget<TOutput> target, Predicate<TOutput> predicate)
         {
             var router = LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName);
-            router.AddRoute(target.TargetBlock, predicate);
-            FaultSourceWhenTargetFaults(SourceBlock, target.TargetBlock);
+            if (TryGetCompletion(() => target.TargetBlock.Completion, out var targetCompletion))
+            {
+                router.AddRoute(target.TargetBlock, predicate);
+            }
+            else
+            {
+                TryGetCompletion(
+                    () => (target as IDataFlowDestination<TOutput>)?.Completion,
+                    out targetCompletion
+                );
+                router.AddJoinRoute(target.TargetBlock, predicate, targetCompletion);
+            }
+
+            if (targetCompletion is not null)
+                FaultSourceWhenFaulted(SourceBlock, targetCompletion);
             target.AddPredecessorCompletion(router.Completion);
+        }
+
+        /// <summary>
+        /// Reads the completion of a target. The input of a join block throws
+        /// <see cref="NotSupportedException"/> instead of returning one.
+        /// </summary>
+        private static bool TryGetCompletion(Func<Task> getCompletion, out Task completion)
+        {
+            try
+            {
+                completion = getCompletion();
+                return true;
+            }
+            catch (NotSupportedException)
+            {
+                completion = null;
+                return false;
+            }
         }
 
         /// <summary>
@@ -152,22 +183,19 @@ namespace EtlKit.Common.DataFlow
             ITargetBlock<TOutput> target
         )
         {
-            Task targetCompletion;
-            try
-            {
-                targetCompletion = target.Completion;
-            }
-            catch (NotSupportedException)
-            {
-                return;
-            }
+            if (TryGetCompletion(() => target.Completion, out var targetCompletion))
+                FaultSourceWhenFaulted(source, targetCompletion);
+        }
 
+        private static void FaultSourceWhenFaulted(
+            ISourceBlock<TOutput> source,
+            Task targetCompletion
+        ) =>
             targetCompletion.ContinueWith(
                 t => source.Fault(t.Exception!.InnerException!),
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default
             );
-        }
     }
 }

@@ -337,6 +337,10 @@ source2.LinkTo(join.Target2);
 join.LinkTo(dest);
 ```
 
+The join stops with the shorter input: the rows of the longer one that have no counterpart are discarded.
+The other components linked to the same source or `Multicast` still get all of their rows. If the join
+fails while rows are still arriving, the components before it fail with the same error.
+
 #### CrossJoin
 
 A `CrossJoin` combines two inputs by joining **every** row of one with every row of the other. The

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,13 +56,31 @@ namespace EtlKit.Common.DataFlow
         /// (any row if it is <c>null</c>) and no earlier link goes to <paramref name="target"/>,
         /// or is discarded if <paramref name="target"/> is <c>null</c>.
         /// </summary>
-        public void AddRoute(ITargetBlock<T> target, Predicate<T> predicate)
+        public void AddRoute(ITargetBlock<T> target, Predicate<T> predicate) =>
+            AddRoute(new Route(target, predicate));
+
+        /// <summary>
+        /// Adds a link to one input of a join. The join takes no more rows of this input once its
+        /// other input has ended; the rows it declines are discarded, and the other links still get
+        /// theirs.
+        /// </summary>
+        /// <param name="target">The input of the join.</param>
+        /// <param name="predicate">The rows for this link; any row if it is <c>null</c>.</param>
+        /// <param name="joinCompletion">Completion of the whole join, which tells whether it
+        /// declined the rows because it failed; <c>null</c> if it is not known.</param>
+        public void AddJoinRoute(
+            ITargetBlock<T> target,
+            Predicate<T> predicate,
+            Task joinCompletion
+        ) => AddRoute(new Route(target, predicate, joinCompletion ?? Task.CompletedTask));
+
+        private void AddRoute(Route route)
         {
             lock (_routesLock)
             {
                 var routes = new Route[_routes.Length + 1];
                 _routes.CopyTo(routes, 0);
-                routes[routes.Length - 1] = new Route(target, predicate);
+                routes[routes.Length - 1] = route;
                 Volatile.Write(ref _routes, routes);
 
                 if (_linked)
@@ -97,8 +116,16 @@ namespace EtlKit.Common.DataFlow
                     this,
                     consumeToAccept
                 );
-                if (status == DataflowMessageStatus.DecliningPermanently)
-                    FailDeclined(route.Target);
+                if (status != DataflowMessageStatus.DecliningPermanently)
+                    return status;
+
+                if (route.JoinCompletion is not null)
+                {
+                    route.HasDeclined = true;
+                    return Discard(messageHeader, consumeToAccept);
+                }
+
+                FailDeclined(route.Target);
                 return status;
             }
 
@@ -124,43 +151,51 @@ namespace EtlKit.Common.DataFlow
 
         /// <summary>
         /// A target declines rows for good once it has failed or completed. Its own error is
-        /// passed on, so the source and the other targets fail with it.
+        /// passed on, so the source and the other targets fail with it. A target that completed
+        /// before the source would lose the row, so that is an error too.
         /// </summary>
-        private void FailDeclined(ITargetBlock<T> target)
-        {
-            Task completion = null;
-            try
-            {
-                completion = target.Completion;
-            }
-            catch (NotSupportedException)
-            {
-                // The inputs of a join block have no completion of their own.
-            }
-
-            var completedEarly = new InvalidOperationException(
-                $"A target linked to {_sourceName} declined a row: it completed before the source."
-            );
-            if (completion is null)
-            {
-                Fail(completedEarly);
-                return;
-            }
-
+        private void FailDeclined(ITargetBlock<T> target) =>
             // A failed block declines rows as soon as it is faulted, a moment before its
             // completion reports the error, so the error is taken once the completion has it.
-            completion.ContinueWith(
-                t => Fail(t.IsFaulted ? t.Exception!.InnerException! : completedEarly),
+            target.Completion.ContinueWith(
+                t =>
+                    Fail(
+                        t.IsFaulted
+                            ? t.Exception!.InnerException!
+                            : new InvalidOperationException(
+                                $"A target linked to {_sourceName} declined a row: it completed before the source."
+                            )
+                    ),
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default
             );
-        }
 
         private void Fail(Exception exception) => _completion.TrySetException(exception);
 
-        /// <inheritdoc />
-        public void Complete() => _completion.TrySetResult(true);
+        /// <summary>
+        /// Completes the router. A join that has declined rows is waited for first: only its
+        /// completion tells whether it had enough rows or failed.
+        /// </summary>
+        public void Complete() =>
+            Task.WhenAll(
+                    Volatile
+                        .Read(ref _routes)
+                        .Where(route => route.HasDeclined)
+                        .Select(route => route.JoinCompletion)
+                )
+                .ContinueWith(
+                    joins =>
+                    {
+                        if (joins.IsFaulted)
+                            Fail(joins.Exception!.InnerException!);
+                        else
+                            _completion.TrySetResult(true);
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
 
         /// <inheritdoc />
         void IDataflowBlock.Fault(Exception exception) => Fail(exception);
@@ -190,15 +225,32 @@ namespace EtlKit.Common.DataFlow
 
         private sealed class Route
         {
-            public Route(ITargetBlock<T> target, Predicate<T> predicate)
+            private volatile bool _hasDeclined;
+
+            public Route(ITargetBlock<T> target, Predicate<T> predicate, Task joinCompletion = null)
             {
                 Target = target;
                 Predicate = predicate;
+                JoinCompletion = joinCompletion;
             }
 
             public ITargetBlock<T> Target { get; }
 
             public Predicate<T> Predicate { get; }
+
+            /// <summary>
+            /// Completion of the join the target is an input of; <c>null</c> for other targets.
+            /// </summary>
+            public Task JoinCompletion { get; }
+
+            /// <summary>
+            /// Whether the join has declined a row of this link.
+            /// </summary>
+            public bool HasDeclined
+            {
+                get => _hasDeclined;
+                set => _hasDeclined = value;
+            }
         }
     }
 }

@@ -19,6 +19,10 @@ All notable changes to this project will be documented in this file.
 - Fixed (RSSL-12686): a failed component fails the flow. The component before it fails with the same
   error, and so do the other components linked to it; they used to wait forever. A row that matches
   no link fails the flow as well, with an error that names the component it came from.
+- Fixed (RSSL-12686): when one input of `MergeJoin` ends before the other, the components linked next
+  to the join by predicate get all of their rows; they used to wait forever. An error in the join
+  function fails both inputs. `MergeJoinTarget.Completion` and `Wait` follow the whole join instead of
+  throwing `NotSupportedException`.
 
 <a name="2.4.0"></a>
 

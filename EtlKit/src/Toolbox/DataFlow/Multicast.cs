@@ -79,14 +79,28 @@ namespace EtlKit.DataFlow
         public override IDataFlowLinkSource<TInput> LinkTo(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> predicate
-        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo(target);
+        )
+        {
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TInput> LinkTo(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> rowsToKeep,
             Predicate<TInput> rowsIntoVoid
-        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo(target);
+        )
+        {
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
@@ -97,14 +111,28 @@ namespace EtlKit.DataFlow
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> predicate
-        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo<TConvert>(target);
+        )
+        {
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo<TConvert>(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> rowsToKeep,
             Predicate<TInput> rowsIntoVoid
-        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo<TConvert>(target);
+        )
+        {
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo<TConvert>(target);
+        }
 
         /// <inheritdoc />
         public override void LinkErrorTo(IDataFlowLinkTarget<EtlKitError> target) =>

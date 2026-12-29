@@ -72,6 +72,9 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> predicate
         )
         {
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
             AddLink(target, predicate);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
@@ -99,6 +102,11 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> rowsIntoVoid
         )
         {
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
             AddLink(target, rowsToKeep, rowsIntoVoid);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(

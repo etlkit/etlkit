@@ -169,6 +169,37 @@ public class LinkRoutingTests
         Assert.Equal(Enumerable.Range(0, RowCount).Where(row => row % 2 == 0), destination.Data);
     }
 
+    public static TheoryData<IDataFlowLinkSource<Row>> LinkSources =>
+        new() { new MemorySource<Row>(), new Multicast<Row>() };
+
+    // RSSL-12686: a link without a predicate takes every row, so a null predicate must not turn
+    // into one.
+    [Theory]
+    [MemberData(nameof(LinkSources))]
+    public void PredicateIsNull_LinkToThrows(IDataFlowLinkSource<Row> source)
+    {
+        var target = new MemoryDestination<Row>();
+
+        Assert.Throws<ArgumentNullException>("predicate", () => source.LinkTo(target, null));
+        Assert.Throws<ArgumentNullException>(
+            "rowsToKeep",
+            () => source.LinkTo(target, null, _ => true)
+        );
+        Assert.Throws<ArgumentNullException>(
+            "rowsIntoVoid",
+            () => source.LinkTo(target, _ => true, null)
+        );
+        Assert.Throws<ArgumentNullException>("predicate", () => source.LinkTo<Row>(target, null));
+        Assert.Throws<ArgumentNullException>(
+            "rowsToKeep",
+            () => source.LinkTo<Row>(target, null, _ => true)
+        );
+        Assert.Throws<ArgumentNullException>(
+            "rowsIntoVoid",
+            () => source.LinkTo<Row>(target, _ => true, null)
+        );
+    }
+
     private static async Task AssertFailsWith(string message, Task completion)
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(() => completion.WaitAsync(Timeout));

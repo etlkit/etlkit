@@ -69,6 +69,10 @@ namespace EtlKit.DataFlow
 
         private int _batchSize = DbDestination.DefaultBatchSize;
 
+        /// <summary>
+        /// Number of rows written to the destination table in one batch. Can be set before or after
+        /// <see cref="TableName"/>, but not once the data flow is running.
+        /// </summary>
         public int BatchSize
         {
             get => _batchSize;
@@ -76,7 +80,10 @@ namespace EtlKit.DataFlow
             {
                 _batchSize = value;
                 if (DestinationTable != null)
+                {
                     DestinationTable.BatchSize = value;
+                    LinkLookupToDestinationTable();
+                }
             }
         }
 
@@ -92,6 +99,7 @@ namespace EtlKit.DataFlow
         private LookupTransformation<TInput, TInput> Lookup { get; set; }
         private DbSource<TInput> DestinationTableAsSource { get; set; }
         private DbDestination<TInput> DestinationTable { get; set; }
+        private IDisposable _destinationTableLink;
         private List<TInput> InputData => Lookup.LookupData;
         private Dictionary<string, TInput> InputDataDict { get; set; }
         private CustomSource<TInput> OutputSource { get; set; }
@@ -322,7 +330,18 @@ namespace EtlKit.DataFlow
                     .ToArray();
             };
 
-            Lookup.LinkTo(DestinationTable);
+            LinkLookupToDestinationTable();
+            DestinationTable.AddPredecessorCompletion(Lookup.SourceBlock.Completion);
+        }
+
+        /// <summary>
+        /// Sends the rows to the current input block of <see cref="DestinationTable"/>, which is a new
+        /// one each time its batch size changes. The previous block no longer gets any rows.
+        /// </summary>
+        private void LinkLookupToDestinationTable()
+        {
+            _destinationTableLink?.Dispose();
+            _destinationTableLink = Lookup.SourceBlock.LinkTo(DestinationTable.TargetBlock);
         }
 
         private void InitOutputFlow()

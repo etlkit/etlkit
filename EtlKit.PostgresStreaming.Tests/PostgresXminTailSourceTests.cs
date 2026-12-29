@@ -227,7 +227,8 @@ public sealed class PostgresXminTailSourceTests : IClassFixture<PostgresContaine
         SetupTestTable(conn, tableName);
         InsertRow(conn, tableName, "committed_before");
 
-        var results = new List<string>();
+        var results = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var committedRowArrived = new ManualResetEventSlim(false);
 
         // Open a long transaction that holds an xid slot
         using var openTransaction = conn.BeginTransaction();
@@ -239,7 +240,12 @@ public sealed class PostgresXminTailSourceTests : IClassFixture<PostgresContaine
         // Start source — should see "committed_before" but NOT "in_flight"
         using var cm = CreateConnectionManager();
         using var tokenSource = new CancellationTokenSource();
-        var destination = new CustomDestination<(long Id, string Name)>(r => results.Add(r.Name));
+        var destination = new CustomDestination<(long Id, string Name)>(r =>
+        {
+            results.Enqueue(r.Name);
+            if (r.Name == "committed_before")
+                committedRowArrived.Set();
+        });
 
         var source = new PostgresXminTailSource<(long Id, string Name)>
         {
@@ -253,8 +259,16 @@ public sealed class PostgresXminTailSourceTests : IClassFixture<PostgresContaine
         };
         source.LinkTo(destination);
 
-        tokenSource.CancelAfter(TimeSpan.FromMilliseconds(300));
-        Assert.Throws<OperationCanceledException>(() => source.Execute(tokenSource.Token));
+        // Cancel once the committed row has arrived and a few more polls have run, so a slow
+        // first poll does not end the test before it.
+        var run = Task.Run(() => source.Execute(tokenSource.Token));
+        Assert.True(
+            committedRowArrived.Wait(TimeSpan.FromSeconds(10)),
+            "The committed row did not arrive within 10 s."
+        );
+        Thread.Sleep(5 * 50);
+        tokenSource.Cancel();
+        Assert.Throws<OperationCanceledException>(() => run.GetAwaiter().GetResult());
         destination.Wait();
 
         // Only the pre-existing committed row should be present

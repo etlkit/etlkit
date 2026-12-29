@@ -1,7 +1,10 @@
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Threading.Tasks.Dataflow;
 using EtlKit.Common.DataFlow;
-
+using EtlKit.Primitives;
 using Microsoft.Extensions.Logging;
-
 using DataFlow_TypeInfo = EtlKit.Common.DataFlow.TypeInfo;
 using TypeInfo = EtlKit.Common.DataFlow.TypeInfo;
 
@@ -25,11 +28,19 @@ namespace EtlKit.DataFlow
         public sealed override string TaskName { get; set; } = "Multicast - duplicate data";
 
         /* Public Properties */
-        public override ISourceBlock<TInput> SourceBlock => BroadcastBlock;
-        public override ITargetBlock<TInput> TargetBlock => BroadcastBlock;
+        /// <inheritdoc />
+        public override ITargetBlock<TInput> TargetBlock => _input;
+
+        /// <summary>
+        /// An output of its own, created on first access, for linking with TPL Dataflow directly.
+        /// <c>LinkTo</c> does not use it.
+        /// </summary>
+        public override ISourceBlock<TInput> SourceBlock => _sourceBlock ??= AddOutput();
 
         /* Private stuff */
-        internal BroadcastBlock<TInput> BroadcastBlock { get; set; }
+        private readonly ActionBlock<TInput> _input;
+        private readonly List<Output> _outputs = new();
+        private BufferBlock<TInput> _sourceBlock;
         private DataFlow_TypeInfo TypeInfo { get; set; }
         private ObjectCopy<TInput> ObjectCopy { get; set; }
 
@@ -44,13 +55,109 @@ namespace EtlKit.DataFlow
         {
             TypeInfo = new DataFlow_TypeInfo(typeof(TInput)).GatherTypeInfo();
             ObjectCopy = new ObjectCopy<TInput>(TypeInfo);
-            BroadcastBlock = new BroadcastBlock<TInput>(Clone);
+            _input = new ActionBlock<TInput>(SendToOutputs);
+            _input.Completion.ContinueWith(
+                CompleteOutputs,
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default
+            );
         }
 
         public Multicast(string name)
             : this()
         {
             TaskName = name;
+        }
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TInput> LinkTo(IDataFlowLinkTarget<TInput> target) =>
+            new DataFlowLinker<TInput>(this, AddOutput()).LinkTo(target);
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TInput> LinkTo(
+            IDataFlowLinkTarget<TInput> target,
+            Predicate<TInput> predicate
+        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo(target);
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TInput> LinkTo(
+            IDataFlowLinkTarget<TInput> target,
+            Predicate<TInput> rowsToKeep,
+            Predicate<TInput> rowsIntoVoid
+        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo(target);
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
+            IDataFlowLinkTarget<TInput> target
+        ) => new DataFlowLinker<TInput>(this, AddOutput()).LinkTo<TConvert>(target);
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
+            IDataFlowLinkTarget<TInput> target,
+            Predicate<TInput> predicate
+        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo<TConvert>(target);
+
+        /// <inheritdoc />
+        public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
+            IDataFlowLinkTarget<TInput> target,
+            Predicate<TInput> rowsToKeep,
+            Predicate<TInput> rowsIntoVoid
+        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo<TConvert>(target);
+
+        /// <inheritdoc />
+        public override void LinkErrorTo(IDataFlowLinkTarget<EtlKitError> target) =>
+            ErrorHandler.LinkErrorTo(target, _input.Completion);
+
+        private BufferBlock<TInput> AddOutput(Predicate<TInput> filter = null)
+        {
+            var output = new Output(new BufferBlock<TInput>(), filter);
+            lock (_outputs)
+                _outputs.Add(output);
+            if (_input.Completion.IsCompleted)
+                CompleteOutputs(_input.Completion);
+            return output.Buffer;
+        }
+
+        private Output[] SnapshotOutputs()
+        {
+            lock (_outputs)
+                return _outputs.ToArray();
+        }
+
+        private void SendToOutputs(TInput row)
+        {
+            var matching = SnapshotOutputs()
+                .Where(output => output.Filter is null || output.Filter(row))
+                .Select(output => output.Buffer);
+            foreach (var buffer in matching)
+                buffer.Post(Clone(row));
+        }
+
+        private void CompleteOutputs(Task inputCompletion)
+        {
+            foreach (IDataflowBlock buffer in SnapshotOutputs().Select(output => output.Buffer))
+                if (inputCompletion.IsFaulted)
+                    buffer.Fault(inputCompletion.Exception!.InnerException!);
+                else
+                    buffer.Complete();
+        }
+
+        /// <summary>
+        /// One linked output. A row that fails <see cref="Filter"/> is never put into
+        /// <see cref="Buffer"/>: a buffered row that its target declines would block the output.
+        /// </summary>
+        private sealed class Output
+        {
+            public Output(BufferBlock<TInput> buffer, Predicate<TInput> filter)
+            {
+                Buffer = buffer;
+                Filter = filter;
+            }
+
+            public BufferBlock<TInput> Buffer { get; }
+
+            public Predicate<TInput> Filter { get; }
         }
 
         private TInput Clone(TInput row)

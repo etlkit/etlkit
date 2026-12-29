@@ -8,6 +8,16 @@ All notable changes to this project will be documented in this file.
 
 🐛 Bug Fixes
 
+- Fixed (RSSL-12685): `Multicast` no longer loses rows when a linked component is busy. It used a
+  `BroadcastBlock`, which keeps only the latest row for a target that postpones it, so `Multicast` in
+  front of a batch destination slower than the source delivered a fraction of the rows. Every
+  `LinkTo` now gets its own output buffer, and each row is cloned into every output whose predicate
+  it matches. The rows a slow destination has not taken yet wait in memory. `LinkTo` on a `Pipeline`
+  links its last step, so a pipeline that ends with `Multicast` still gives every row to each target.
+- Fixed (RSSL-12722): `DbMerge` writes every row when `BatchSize` is set after the table name, as in
+  `new DbMerge<Row>(connection, "table") { BatchSize = 50 }`. It wrote only full batches of the
+  previous size and completed successfully without the remaining rows, so with fewer than 1000 rows
+  neither the table nor the component linked to `DbMerge` got anything.
 - Fixed (RSSL-12688): `CrossJoin` fails its output when its passing input or `CrossJoinFunc` fails. The
   destination used to complete successfully with part of the rows.
 

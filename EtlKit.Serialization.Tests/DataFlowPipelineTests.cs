@@ -367,6 +367,52 @@ public class DataFlowPipelineTests
         Assert.Equal(3, batchDest.Rows.Count);
     }
 
+    // A multicast as the last step copies every row into each target linked to the pipeline,
+    // as it does when the targets are linked to it directly.
+    [Fact]
+    public async Task Pipeline_MulticastAsLastStep_EveryLinkedTargetReceivesEveryRow()
+    {
+        const int rowCount = 1_000;
+        var pipeline = NewPipelineEndingWithMulticast();
+        var first = new MemoryDestination<ExpandoObject>();
+        var second = new MemoryDestination<ExpandoObject>();
+        pipeline.LinkTo(first);
+        pipeline.LinkTo(second);
+        var source = new MemorySource<ExpandoObject>
+        {
+            Data = Enumerable.Range(0, rowCount).Select(i => Row("v", i)).ToList(),
+        };
+        source.LinkTo(pipeline);
+
+        await source.ExecuteAsync(CancellationToken.None).ConfigureAwait(true);
+        await first.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+        await second.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+
+        Assert.Equal(Enumerable.Range(0, rowCount), Values(first.Data));
+        Assert.Equal(Enumerable.Range(0, rowCount), Values(second.Data));
+    }
+
+    private static Pipeline<ExpandoObject, ExpandoObject> NewPipelineEndingWithMulticast()
+    {
+        var context = new TestContext();
+        context.Register("PassthroughTransformation", new PassthroughTransformation(), "PT");
+        context.Register("Multicast", new Multicast(), "MC");
+        var pipeline = new Pipeline<ExpandoObject, ExpandoObject>();
+        pipeline.ReadXml(
+            XElement.Parse(
+                @"<Pipeline>
+                    <PassthroughTransformation name=""PT"" />
+                    <Multicast name=""MC"" />
+                </Pipeline>"
+            ),
+            context
+        );
+        return pipeline;
+    }
+
+    private static IEnumerable<int> Values(IEnumerable<ExpandoObject> rows) =>
+        rows.Select(row => (int)((IDictionary<string, object?>)row)["v"]!).Order();
+
     // ---------------------------------------------------------------------------
     // 13. Generic Pipeline<TIn,TOut> — typed steps wired and data flows through
     // ---------------------------------------------------------------------------

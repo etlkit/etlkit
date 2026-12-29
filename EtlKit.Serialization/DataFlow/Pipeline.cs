@@ -7,11 +7,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
 using System.Xml.Linq;
-
-using EtlKit.Primitives;
-
 using EtlKit.Common.DataFlow;
-
+using EtlKit.DataFlow;
+using EtlKit.Primitives;
 using JetBrains.Annotations;
 
 namespace EtlKit.Serialization.DataFlow;
@@ -56,6 +54,7 @@ public class Pipeline<TIn, TOut>
     protected IDataFlowLinkSource<TOut>? Tail;
 
     private int _drainLinked;
+    private int _multicastCopiesDrained;
 
     /// <summary>
     /// A task that completes when the pipeline's internal processing is done.
@@ -80,20 +79,32 @@ public class Pipeline<TIn, TOut>
     /// <inheritdoc />
     public void Wait() => Completion.GetAwaiter().GetResult();
 
-    private void GuardLinkTo()
+    /// <summary>
+    /// Returns the last step, which a link to the pipeline is made to: the step decides how its rows
+    /// are spread over the links, so a <c>Multicast</c> copies every row into each of them.
+    /// </summary>
+    private IDataFlowLinkSource<TOut> LinkedTail()
     {
         if (_drainLinked != 0)
             throw new InvalidOperationException(
                 "Cannot call LinkTo after Pipeline.Completion has been accessed. "
                     + "Establish all output links before reading Completion."
             );
+        var tail =
+            Tail
+            ?? throw new InvalidOperationException(
+                "Cannot call LinkTo before the pipeline has steps."
+            );
+        // The SourceBlock of a multicast is an output of its own that no link takes rows from.
+        if (tail is Multicast<TOut> && Interlocked.Exchange(ref _multicastCopiesDrained, 1) == 0)
+            tail.SourceBlock.LinkTo(DataflowBlock.NullTarget<TOut>());
+        return tail;
     }
 
     /// <inheritdoc />
     public override IDataFlowLinkSource<TOut> LinkTo(IDataFlowLinkTarget<TOut> target)
     {
-        GuardLinkTo();
-        return base.LinkTo(target);
+        return LinkedTail().LinkTo(target);
     }
 
     /// <inheritdoc />
@@ -102,8 +113,7 @@ public class Pipeline<TIn, TOut>
         Predicate<TOut> predicate
     )
     {
-        GuardLinkTo();
-        return base.LinkTo(target, predicate);
+        return LinkedTail().LinkTo(target, predicate);
     }
 
     /// <inheritdoc />
@@ -113,15 +123,13 @@ public class Pipeline<TIn, TOut>
         Predicate<TOut> rowsIntoVoid
     )
     {
-        GuardLinkTo();
-        return base.LinkTo(target, rowsToKeep, rowsIntoVoid);
+        return LinkedTail().LinkTo(target, rowsToKeep, rowsIntoVoid);
     }
 
     /// <inheritdoc />
     public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(IDataFlowLinkTarget<TOut> target)
     {
-        GuardLinkTo();
-        return base.LinkTo<TConvert>(target);
+        return LinkedTail().LinkTo<TConvert>(target);
     }
 
     /// <inheritdoc />
@@ -130,8 +138,7 @@ public class Pipeline<TIn, TOut>
         Predicate<TOut> predicate
     )
     {
-        GuardLinkTo();
-        return base.LinkTo<TConvert>(target, predicate);
+        return LinkedTail().LinkTo<TConvert>(target, predicate);
     }
 
     /// <inheritdoc />
@@ -141,8 +148,7 @@ public class Pipeline<TIn, TOut>
         Predicate<TOut> rowsIntoVoid
     )
     {
-        GuardLinkTo();
-        return base.LinkTo<TConvert>(target, rowsToKeep, rowsIntoVoid);
+        return LinkedTail().LinkTo<TConvert>(target, rowsToKeep, rowsIntoVoid);
     }
 
     /// <summary>

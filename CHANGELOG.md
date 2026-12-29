@@ -19,6 +19,10 @@ All notable changes to this project will be documented in this file.
   `DeltaMode.Full` a failed run could empty the destination table. Now nothing is deleted after an
   error, and the component linked to `DbMerge` fails with the same error instead of completing
   successfully. The batches written before the error stay in the table.
+- Fixed (RSSL-12722): `DbMerge` writes every row when `BatchSize` is set after the table name, as in
+  `new DbMerge<Row>(connection, "table") { BatchSize = 50 }`. It wrote only full batches of the
+  previous size and completed successfully without the remaining rows, so with fewer than 1000 rows
+  neither the table nor the component linked to `DbMerge` got anything.
 
 <a name="2.4.0"></a>
 

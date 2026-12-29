@@ -76,7 +76,10 @@ namespace EtlKit.DataFlow
             {
                 _batchSize = value;
                 if (DestinationTable != null)
+                {
                     DestinationTable.BatchSize = value;
+                    Completion = CompleteMergeAsync(DestinationTable.Completion);
+                }
             }
         }
 
@@ -333,11 +336,28 @@ namespace EtlKit.DataFlow
                 () => x >= DeltaTable.Count
             );
 
-            DestinationTable.OnCompletion = () =>
+            Completion = CompleteMergeAsync(DestinationTable.Completion);
+        }
+
+        /// <summary>
+        /// Deletes the missing rows and sends <see cref="DeltaTable"/> to the output once every input
+        /// row is written. After a failure only part of the input is known, so a row that has not
+        /// arrived cannot be told from a deleted one: nothing is deleted, and the output fails with
+        /// the same error.
+        /// </summary>
+        private async Task CompleteMergeAsync(Task rowsWritten)
+        {
+            try
             {
+                await rowsWritten.ConfigureAwait(false);
                 IdentifyAndDeleteMissingEntries();
-                OutputSource.Execute(CancellationToken.None);
-            };
+                await OutputSource.ExecuteAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                SourceBlock.Fault(e);
+                throw;
+            }
         }
 
         private TInput UpdateRowWithDeltaInfo(TInput row)
@@ -468,9 +488,13 @@ namespace EtlKit.DataFlow
             return result;
         }
 
-        public void Wait() => DestinationTable.Wait();
+        public void Wait() => Completion.Wait();
 
-        public Task Completion => DestinationTable.Completion;
+        /// <summary>
+        /// Completes when the rows are written, the missing rows are deleted and the output has all
+        /// rows of <see cref="DeltaTable"/>; fails if any of this fails.
+        /// </summary>
+        public Task Completion { get; private set; }
     }
 
     /// <summary>

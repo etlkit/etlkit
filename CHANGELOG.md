@@ -14,6 +14,11 @@ All notable changes to this project will be documented in this file.
   `LinkTo` now gets its own output buffer, and each row is cloned into every output whose predicate
   it matches. The rows a slow destination has not taken yet wait in memory. `LinkTo` on a `Pipeline`
   links its last step, so a pipeline that ends with `Multicast` still gives every row to each target.
+- Fixed (RSSL-12721): `DbMerge` no longer deletes the rows it has not received when the data flow
+  fails. It treated every row that had not arrived before the error as deleted in the source, so in
+  `DeltaMode.Full` a failed run could empty the destination table. Now nothing is deleted after an
+  error, and the component linked to `DbMerge` fails with the same error instead of completing
+  successfully. The batches written before the error stay in the table.
 
 <a name="2.4.0"></a>
 

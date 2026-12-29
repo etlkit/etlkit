@@ -95,7 +95,22 @@ namespace EtlKit.Common.DataFlow
                 _linked = true;
             }
 
-            _source.LinkTo(this, new DataflowLinkOptions { PropagateCompletion = true });
+            _source.LinkTo(this, new DataflowLinkOptions());
+            // The completion of the source can come later than the last row and carry an error of
+            // its own, as in a transformation that cleans up after its rows. A link that propagates
+            // completion would report the end of the rows instead.
+            _source.Completion.ContinueWith(
+                t =>
+                {
+                    if (t.IsFaulted)
+                        Fail(ErrorOf(t));
+                    else
+                        Complete();
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default
+            );
             DataFlowLinker<T>.FaultSourceWhenTargetFaults(_source, this);
         }
 
@@ -171,7 +186,7 @@ namespace EtlKit.Common.DataFlow
                 t =>
                     Fail(
                         t.IsFaulted
-                            ? t.Exception!.InnerException!
+                            ? ErrorOf(t)
                             : new InvalidOperationException(
                                 $"A target linked to {_sourceName} declined a row: it completed before the source."
                             )
@@ -180,6 +195,13 @@ namespace EtlKit.Common.DataFlow
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default
             );
+
+        /// <summary>
+        /// Returns the error a task failed with, without the <see cref="AggregateException"/>
+        /// wrappers added by the tasks it was passed through.
+        /// </summary>
+        private static Exception ErrorOf(Task failed) =>
+            failed.Exception!.Flatten().InnerException!;
 
         private void Fail(Exception exception) => _completion.TrySetException(exception);
 
@@ -198,7 +220,7 @@ namespace EtlKit.Common.DataFlow
                     joins =>
                     {
                         if (joins.IsFaulted)
-                            Fail(joins.Exception!.InnerException!);
+                            Fail(ErrorOf(joins));
                         else
                             _completion.TrySetResult(true);
                     },

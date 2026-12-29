@@ -89,6 +89,44 @@ public class LinkRoutingTests
         await AssertFailsWith(cause, negative.Completion);
     }
 
+    // RSSL-12686
+    [Fact]
+    public async Task TransformationCleanUpFails_TargetFailsWithItsError()
+    {
+        var source = new MemorySource<int>(Enumerable.Range(0, 3));
+        var transformation = new CleanUpTransformation(
+            () => throw new InvalidOperationException("Clean-up failed.")
+        );
+        var destination = new MemoryDestination<int>();
+        source.LinkTo(transformation);
+        transformation.LinkTo(destination);
+
+        source.Execute();
+
+        await AssertFailsWith("Clean-up failed.", destination.Completion);
+    }
+
+    // RSSL-12686
+    [Fact]
+    public async Task TransformationCleanUpIsRunning_TargetWaitsForIt()
+    {
+        using var finishCleanUp = new ManualResetEventSlim();
+        var source = new MemorySource<int>(Enumerable.Range(0, 3));
+        var transformation = new CleanUpTransformation(() => finishCleanUp.Wait(Timeout));
+        var destination = new MemoryDestination<int>();
+        source.LinkTo(transformation);
+        transformation.LinkTo(destination);
+
+        source.Execute();
+        var completedDuringCleanUp =
+            await Task.WhenAny(destination.Completion, Task.Delay(300)) == destination.Completion;
+        finishCleanUp.Set();
+        await destination.Completion.WaitAsync(Timeout);
+
+        Assert.False(completedDuringCleanUp);
+        Assert.Equal(Enumerable.Range(0, 3), destination.Data);
+    }
+
     private static async Task AssertFailsWith(string message, Task completion)
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(() => completion.WaitAsync(Timeout));
@@ -108,6 +146,16 @@ public class LinkRoutingTests
     public class Row
     {
         public int Id { get; set; }
+    }
+
+    private sealed class CleanUpTransformation : RowTransformation<int>
+    {
+        private readonly Action _cleanUp;
+
+        public CleanUpTransformation(Action cleanUp)
+            : base(row => row) => _cleanUp = cleanUp;
+
+        protected override void CleanUp(Task transformTask) => _cleanUp();
     }
 
     private sealed class SlowBatchTransformation : RowBatchTransformation<int, int>

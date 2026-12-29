@@ -25,6 +25,9 @@ All notable changes to this project will be documented in this file.
   throwing `NotSupportedException`.
 - Fixed (RSSL-12686): a `Pipeline` linked by predicate always discards the rows that match none of its
   links; it used to wait forever unless its `Completion` was read.
+- Changed (RSSL-12686): `LinkTo` throws an `InvalidOperationException` when the component has already
+  started to send rows. A row used to wait for a link added later; now a row that matches no link
+  fails the flow, so add all links before executing the source.
 
 <a name="2.4.0"></a>
 

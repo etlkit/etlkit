@@ -32,6 +32,7 @@ namespace EtlKit.Common.DataFlow
         private readonly object _routesLock = new();
         private Route[] _routes = [];
         private bool _linked;
+        private volatile bool _routingStarted;
         private volatile bool _discardsUnmatched;
 
         private LinkRouter(ISourceBlock<T> source, string sourceName)
@@ -54,11 +55,19 @@ namespace EtlKit.Common.DataFlow
 
         /// <summary>
         /// Adds a link after the existing ones. A row that matches <paramref name="predicate"/>
-        /// (any row if it is <c>null</c>) and no earlier link goes to <paramref name="target"/>,
-        /// or is discarded if <paramref name="target"/> is <c>null</c>.
+        /// (any row if it is <c>null</c>) and no earlier link goes to <paramref name="target"/>.
         /// </summary>
-        public void AddRoute(ITargetBlock<T> target, Predicate<T> predicate) =>
-            AddRoute(new Route(target, predicate));
+        /// <param name="target">The block the rows go to.</param>
+        /// <param name="predicate">The rows for this link; any row if it is <c>null</c>.</param>
+        /// <param name="rowsToDiscard">The rows to discard if this link does not take them, added
+        /// together with it so that no row is routed in between; <c>null</c> for none.</param>
+        /// <exception cref="InvalidOperationException">The source has already started to send
+        /// rows.</exception>
+        public void AddRoute(
+            ITargetBlock<T> target,
+            Predicate<T> predicate,
+            Predicate<T> rowsToDiscard = null
+        ) => AddRoute(new Route(target, predicate), rowsToDiscard);
 
         /// <summary>
         /// Adds a link to one input of a join. The join takes no more rows of this input once its
@@ -69,11 +78,20 @@ namespace EtlKit.Common.DataFlow
         /// <param name="predicate">The rows for this link; any row if it is <c>null</c>.</param>
         /// <param name="joinCompletion">Completion of the whole join, which tells whether it
         /// declined the rows because it failed; <c>null</c> if it is not known.</param>
+        /// <param name="rowsToDiscard">The rows to discard if this link does not take them, added
+        /// together with it so that no row is routed in between; <c>null</c> for none.</param>
+        /// <exception cref="InvalidOperationException">The source has already started to send
+        /// rows.</exception>
         public void AddJoinRoute(
             ITargetBlock<T> target,
             Predicate<T> predicate,
-            Task joinCompletion
-        ) => AddRoute(new Route(target, predicate, joinCompletion ?? Task.CompletedTask));
+            Task joinCompletion,
+            Predicate<T> rowsToDiscard = null
+        ) =>
+            AddRoute(
+                new Route(target, predicate, joinCompletion ?? Task.CompletedTask),
+                rowsToDiscard
+            );
 
         /// <summary>
         /// Makes the router discard a row that matches none of the links, including the links added
@@ -81,13 +99,21 @@ namespace EtlKit.Common.DataFlow
         /// </summary>
         public void DiscardUnmatchedRows() => _discardsUnmatched = true;
 
-        private void AddRoute(Route route)
+        private void AddRoute(Route route, Predicate<T> rowsToDiscard)
         {
             lock (_routesLock)
             {
-                var routes = new Route[_routes.Length + 1];
-                _routes.CopyTo(routes, 0);
-                routes[routes.Length - 1] = route;
+                // A row that matches none of the links fails the flow, so a link added while the
+                // rows flow would work or not depending on timing.
+                if (_routingStarted)
+                    throw new InvalidOperationException(
+                        $"{_sourceName} has already started to send rows. Add all its links before "
+                            + "the source is executed."
+                    );
+
+                Route[] routes = [.. _routes, route];
+                if (rowsToDiscard is not null)
+                    routes = [.. routes, new Route(null, rowsToDiscard)];
                 Volatile.Write(ref _routes, routes);
 
                 if (_linked)
@@ -124,6 +150,12 @@ namespace EtlKit.Common.DataFlow
         {
             if (_completion.Task.IsCompleted)
                 return DataflowMessageStatus.DecliningPermanently;
+
+            if (!_routingStarted)
+            {
+                lock (_routesLock)
+                    _routingStarted = true;
+            }
 
             foreach (var route in Volatile.Read(ref _routes))
             {

@@ -55,6 +55,9 @@ If evaluated to false, the dataflow will try the next link to send its data thro
 the first link that either has no predicate or which predicate returns true is used. If the component behind that
 link is busy, the row waits for it and does not go to the next link.
 
+Add all links of a component before you execute the source. Once a component has started to send rows, `LinkTo`
+throws an `InvalidOperationException`: a row that matches none of the links added so far does not wait for the next one.
+
 If a linked component fails, the component before it fails with the same error, and so do the other components
 linked to it.
 
@@ -93,7 +96,7 @@ the example above. But there is a short way to write it:
 source.LinkTo(dest, row => row.Value > 0,  row => row.Value <= 0);
 ```
 
-Internally, this will create a `VoidDestination` when linking the components, but you don't have to deal with anymore.
+The rows that match the second predicate are discarded; both predicates are added as one link.
 At the end, only records where the Value column is greater 0 will be written into the destination.
 
 ## Linking errors

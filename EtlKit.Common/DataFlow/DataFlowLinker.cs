@@ -99,7 +99,7 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> rowsIntoVoid
         )
         {
-            AddLink(target, rowsToKeep);
+            AddLink(target, rowsToKeep, rowsIntoVoid);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to (with predicate): {target.TaskName}!",
@@ -110,7 +110,6 @@ namespace EtlKit.Common.DataFlow
                     ControlFlow.ControlFlow.CurrentLoadProcess?.Id
                 );
 
-            LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName).AddRoute(null, rowsIntoVoid);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + " discards the rows that match rowsIntoVoid!",
@@ -127,15 +126,20 @@ namespace EtlKit.Common.DataFlow
         /// <summary>
         /// Adds <paramref name="target"/> as the next link of <see cref="SourceBlock"/>: a row that
         /// matches <paramref name="predicate"/> (any row if it is <c>null</c>) and no earlier link goes
-        /// to it, see <see cref="LinkRouter{T}"/>. The target completes once every row has been
-        /// delivered.
+        /// to it, see <see cref="LinkRouter{T}"/>. The remaining rows that match
+        /// <paramref name="rowsToDiscard"/> are discarded. The target completes once every row has
+        /// been delivered.
         /// </summary>
-        private void AddLink(IDataFlowLinkTarget<TOutput> target, Predicate<TOutput> predicate)
+        private void AddLink(
+            IDataFlowLinkTarget<TOutput> target,
+            Predicate<TOutput> predicate,
+            Predicate<TOutput> rowsToDiscard = null
+        )
         {
             var router = LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName);
             if (TryGetCompletion(() => target.TargetBlock.Completion, out var targetCompletion))
             {
-                router.AddRoute(target.TargetBlock, predicate);
+                router.AddRoute(target.TargetBlock, predicate, rowsToDiscard);
             }
             else
             {
@@ -143,7 +147,7 @@ namespace EtlKit.Common.DataFlow
                     () => (target as IDataFlowDestination<TOutput>)?.Completion,
                     out targetCompletion
                 );
-                router.AddJoinRoute(target.TargetBlock, predicate, targetCompletion);
+                router.AddJoinRoute(target.TargetBlock, predicate, targetCompletion, rowsToDiscard);
             }
 
             if (targetCompletion is not null)

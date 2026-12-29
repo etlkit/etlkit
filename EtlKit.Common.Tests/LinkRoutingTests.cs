@@ -1,5 +1,6 @@
 using EtlKit.Common.DataFlow;
 using EtlKit.DataFlow;
+using EtlKit.Primitives;
 using Xunit;
 
 namespace EtlKit.Common.Tests;
@@ -127,6 +128,47 @@ public class LinkRoutingTests
         Assert.Equal(Enumerable.Range(0, 3), destination.Data);
     }
 
+    // RSSL-12686: a row that matches none of the links added so far cannot wait for the next one.
+    [Fact]
+    public async Task LinkIsAddedAfterFirstRow_LinkToThrowsAndExistingLinkGetsItsRows()
+    {
+        using var firstRowOffered = new ManualResetEventSlim();
+        var source = new MemorySource<int>(Enumerable.Range(0, 3));
+        var linkedInTime = new MemoryDestination<int>();
+        var late = new MemoryDestination<int>();
+        source.LinkTo(
+            linkedInTime,
+            _ =>
+            {
+                firstRowOffered.Set();
+                return true;
+            }
+        );
+
+        source.Execute();
+        Assert.True(firstRowOffered.Wait(Timeout));
+        var error = Assert.Throws<InvalidOperationException>(() => source.LinkTo(late));
+        await linkedInTime.Completion.WaitAsync(Timeout);
+
+        Assert.StartsWith($"{source.TaskName} has already started", error.Message);
+        Assert.Equal(Enumerable.Range(0, 3), linkedInTime.Data);
+    }
+
+    // RSSL-12686: the rows already wait in the source, so they are routed as soon as the target is
+    // linked; the rows to discard must be known by then.
+    [Fact]
+    public async Task OnlyLinkIsAddedAfterExecute_RowsAreKeptAndDiscarded()
+    {
+        var source = new MemorySource<int>(Enumerable.Range(0, RowCount));
+        var destination = new SlowLinkDestination();
+
+        source.Execute();
+        source.LinkTo(destination, row => row % 2 == 0, row => row % 2 != 0);
+        await destination.Completion.WaitAsync(Timeout);
+
+        Assert.Equal(Enumerable.Range(0, RowCount).Where(row => row % 2 == 0), destination.Data);
+    }
+
     private static async Task AssertFailsWith(string message, Task completion)
     {
         var error = await Assert.ThrowsAnyAsync<Exception>(() => completion.WaitAsync(Timeout));
@@ -146,6 +188,18 @@ public class LinkRoutingTests
     public class Row
     {
         public int Id { get; set; }
+    }
+
+    /// <summary>
+    /// Lets the rows flow for a while before <c>LinkTo</c> returns.
+    /// </summary>
+    private sealed class SlowLinkDestination : MemoryDestination<int>, IDataFlowLinkTarget<int>
+    {
+        void IDataFlowLinkTarget<int>.AddPredecessorCompletion(Task completion)
+        {
+            Thread.Sleep(200);
+            AddPredecessorCompletion(completion);
+        }
     }
 
     private sealed class CleanUpTransformation : RowTransformation<int>

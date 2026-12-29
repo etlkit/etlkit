@@ -23,6 +23,8 @@ All notable changes to this project will be documented in this file.
   to the join by predicate get all of their rows; they used to wait forever. An error in the join
   function fails both inputs. `MergeJoinTarget.Completion` and `Wait` follow the whole join instead of
   throwing `NotSupportedException`.
+- Fixed (RSSL-12686): a `Pipeline` linked by predicate always discards the rows that match none of its
+  links; it used to wait forever unless its `Completion` was read.
 
 <a name="2.4.0"></a>
 

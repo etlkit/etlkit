@@ -74,6 +74,7 @@ dest2.Wait();
 Whenever you use predicates, sometime you end up with data which you don't want to write into a destination.
 A row that matches no link fails the DataFlow with an error that names the component it came from. That's why
 there is a `VoidDestination` in EtlKit. Use this destination for all records for that you don't wish any further processing.
+A [`Pipeline`](xml-configuration.md#sequencing-steps-with-pipeline) is the exception: it discards such rows itself.
 
 ```csharp
 VoidDestination voidDest = new VoidDestination();

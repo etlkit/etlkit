@@ -32,6 +32,7 @@ namespace EtlKit.Common.DataFlow
         private readonly object _routesLock = new();
         private Route[] _routes = [];
         private bool _linked;
+        private volatile bool _discardsUnmatched;
 
         private LinkRouter(ISourceBlock<T> source, string sourceName)
         {
@@ -73,6 +74,12 @@ namespace EtlKit.Common.DataFlow
             Predicate<T> predicate,
             Task joinCompletion
         ) => AddRoute(new Route(target, predicate, joinCompletion ?? Task.CompletedTask));
+
+        /// <summary>
+        /// Makes the router discard a row that matches none of the links, including the links added
+        /// later, instead of failing.
+        /// </summary>
+        public void DiscardUnmatchedRows() => _discardsUnmatched = true;
 
         private void AddRoute(Route route)
         {
@@ -128,6 +135,9 @@ namespace EtlKit.Common.DataFlow
                 FailDeclined(route.Target);
                 return status;
             }
+
+            if (_discardsUnmatched)
+                return Discard(messageHeader, consumeToAccept);
 
             Fail(
                 new InvalidOperationException(

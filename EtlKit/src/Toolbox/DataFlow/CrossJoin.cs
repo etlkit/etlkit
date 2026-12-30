@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
 using EtlKit.Common.DataFlow;
 using EtlKit.Primitives;
@@ -50,6 +51,12 @@ namespace EtlKit.DataFlow
             {
                 OnCompletion = CompleteOutput,
             };
+            Buffer.Completion.ContinueWith(
+                t => FailInputs(t.Exception!.InnerException!),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         }
 
         public CrossJoin(Func<TInput1, TInput2, TOutput> crossJoinFunc)
@@ -66,6 +73,13 @@ namespace EtlKit.DataFlow
                 ((IDataflowBlock)Buffer).Fault(input.Exception!.InnerException!);
             else
                 Buffer.Complete();
+        }
+
+        // A failed output takes no more rows, so the components before both inputs must fail as well.
+        private void FailInputs(Exception exception)
+        {
+            InMemoryTarget.TargetBlock.Fault(exception);
+            PassingTarget.TargetBlock.Fault(exception);
         }
 
         private void CrossJoinData(TInput2 passingRow)

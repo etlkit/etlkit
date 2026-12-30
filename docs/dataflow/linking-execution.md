@@ -52,7 +52,14 @@ If the evaluated expression is true, data will pass into the linked component.
 If evaluated to false, the dataflow will try the next link to send its data through.
 
 **Note:** Data will be send only into one of the connected links. If there is more than one link,
-the first link that either has no predicate or which predicate returns true is used.
+the first link that either has no predicate or which predicate returns true is used. If the component behind that
+link is busy, the row waits for it and does not go to the next link.
+
+Add all links of a component before you execute the source. Once a component has started to send rows, `LinkTo`
+throws an `InvalidOperationException`: a row that matches none of the links added so far does not wait for the next one.
+
+If a linked component fails, the component before it fails with the same error, and so do the other components
+linked to it.
 
 If you need data send into two ore more connected components, you can use the Multicast:
 
@@ -68,8 +75,9 @@ dest2.Wait();
 ### VoidDestination
 
 Whenever you use predicates, sometime you end up with data which you don't want to write into a destination.
-Unfortunately, your DataFlow won't finish until all rows where written into any destination block. That's why
+A row that matches no link fails the DataFlow with an error that names the component it came from. That's why
 there is a `VoidDestination` in EtlKit. Use this destination for all records for that you don't wish any further processing.
+A [`Pipeline`](xml-configuration.md#sequencing-steps-with-pipeline) is the exception: it discards such rows itself.
 
 ```csharp
 VoidDestination voidDest = new VoidDestination();
@@ -88,7 +96,7 @@ the example above. But there is a short way to write it:
 source.LinkTo(dest, row => row.Value > 0,  row => row.Value <= 0);
 ```
 
-Internally, this will create a `VoidDestination` when linking the components, but you don't have to deal with anymore.
+The rows that match the second predicate are discarded; both predicates are added as one link.
 At the end, only records where the Value column is greater 0 will be written into the destination.
 
 ## Linking errors

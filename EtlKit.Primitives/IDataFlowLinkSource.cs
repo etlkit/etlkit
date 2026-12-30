@@ -28,9 +28,8 @@ namespace EtlKit.Primitives
         /// </summary>
         /// <remarks>
         /// Rows that do not match <paramref name="predicate"/> are <b>not</b> automatically discarded;
-        /// if no other link accepts them they remain unconsumed and can prevent the flow from
-        /// completing. Use the two-predicate overload, or link a <c>VoidDestination</c> explicitly,
-        /// to guarantee every row is drained somewhere.
+        /// a row that matches no link fails the flow. Use the two-predicate overload, or link a
+        /// <c>VoidDestination</c> explicitly, for the rows that are not processed.
         /// </remarks>
         /// <param name="target">The component that will receive matching rows.</param>
         /// <param name="predicate">Returns <see langword="true"/> for rows that should be sent to <paramref name="target"/>.</param>

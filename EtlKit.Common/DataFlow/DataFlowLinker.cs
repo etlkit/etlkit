@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
 using EtlKit.Common.ControlFlow;
 using EtlKit.Primitives;
@@ -45,8 +47,7 @@ namespace EtlKit.Common.DataFlow
         /// <inheritdoc cref="IDataFlowLinkSource{TOutput}.LinkTo{TConvert}(IDataFlowLinkTarget{TOutput})" />
         public IDataFlowLinkSource<TConvert> LinkTo<TConvert>(IDataFlowLinkTarget<TOutput> target)
         {
-            SourceBlock.LinkTo(target.TargetBlock);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            AddLink(target, null);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to: {target.TaskName}",
@@ -71,8 +72,10 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> predicate
         )
         {
-            SourceBlock.LinkTo(target.TargetBlock, predicate);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
+            AddLink(target, predicate);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to (with predicate): {target.TaskName}!",
@@ -99,8 +102,12 @@ namespace EtlKit.Common.DataFlow
             Predicate<TOutput> rowsIntoVoid
         )
         {
-            SourceBlock.LinkTo(target.TargetBlock, rowsToKeep);
-            target.AddPredecessorCompletion(SourceBlock.Completion);
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
+            AddLink(target, rowsToKeep, rowsIntoVoid);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
                     CallingTask.TaskName + $" was linked to (with predicate): {target.TaskName}!",
@@ -111,13 +118,9 @@ namespace EtlKit.Common.DataFlow
                     ControlFlow.ControlFlow.CurrentLoadProcess?.Id
                 );
 
-            var voidTarget = new VoidDestination<TOutput>();
-            SourceBlock.LinkTo(voidTarget.TargetBlock, rowsIntoVoid);
-            voidTarget.AddPredecessorCompletion(SourceBlock.Completion);
             if (!DisableLogging)
                 CallingTask.Logger.Debug(
-                    CallingTask.TaskName
-                        + " was also linked to: VoidDestination to ignore certain rows!",
+                    CallingTask.TaskName + " discards the rows that match rowsIntoVoid!",
                     CallingTask.TaskType,
                     "LOG",
                     CallingTask.TaskHash,
@@ -127,5 +130,84 @@ namespace EtlKit.Common.DataFlow
 
             return target as IDataFlowLinkSource<TConvert>;
         }
+
+        /// <summary>
+        /// Adds <paramref name="target"/> as the next link of <see cref="SourceBlock"/>: a row that
+        /// matches <paramref name="predicate"/> (any row if it is <c>null</c>) and no earlier link goes
+        /// to it, see <see cref="LinkRouter{T}"/>. The remaining rows that match
+        /// <paramref name="rowsToDiscard"/> are discarded. The target completes once every row has
+        /// been delivered.
+        /// </summary>
+        private void AddLink(
+            IDataFlowLinkTarget<TOutput> target,
+            Predicate<TOutput> predicate,
+            Predicate<TOutput> rowsToDiscard = null
+        )
+        {
+            var router = LinkRouter<TOutput>.For(SourceBlock, CallingTask.TaskName);
+            if (TryGetCompletion(() => target.TargetBlock.Completion, out var targetCompletion))
+            {
+                router.AddRoute(target.TargetBlock, predicate, rowsToDiscard);
+            }
+            else
+            {
+                TryGetCompletion(
+                    () => (target as IDataFlowDestination<TOutput>)?.Completion,
+                    out targetCompletion
+                );
+                router.AddJoinRoute(target.TargetBlock, predicate, targetCompletion, rowsToDiscard);
+            }
+
+            if (targetCompletion is not null)
+                FaultSourceWhenFaulted(SourceBlock, targetCompletion);
+            target.AddPredecessorCompletion(router.Completion);
+        }
+
+        /// <summary>
+        /// Reads the completion of a target. The input of a join block throws
+        /// <see cref="NotSupportedException"/> instead of returning one.
+        /// </summary>
+        private static bool TryGetCompletion(Func<Task> getCompletion, out Task completion)
+        {
+            try
+            {
+                completion = getCompletion();
+                return true;
+            }
+            catch (NotSupportedException)
+            {
+                completion = null;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Applies the rule every link follows when its target fails: the source is faulted with
+        /// the target's error. A faulted target declines every further row, and <paramref name="source"/>
+        /// would otherwise never complete. The fault reaches every other target linked to
+        /// <paramref name="source"/>, which then fails instead of waiting forever.
+        /// </summary>
+        /// <param name="source">The block the rows come from.</param>
+        /// <param name="target">The block the rows go to. The inputs of a join block have no
+        /// completion of their own; for them nothing is done.</param>
+        public static void FaultSourceWhenTargetFaults(
+            ISourceBlock<TOutput> source,
+            ITargetBlock<TOutput> target
+        )
+        {
+            if (TryGetCompletion(() => target.Completion, out var targetCompletion))
+                FaultSourceWhenFaulted(source, targetCompletion);
+        }
+
+        private static void FaultSourceWhenFaulted(
+            ISourceBlock<TOutput> source,
+            Task targetCompletion
+        ) =>
+            targetCompletion.ContinueWith(
+                t => source.Fault(t.Exception!.InnerException!),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
     }
 }

@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
@@ -78,14 +79,28 @@ namespace EtlKit.DataFlow
         public override IDataFlowLinkSource<TInput> LinkTo(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> predicate
-        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo(target);
+        )
+        {
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TInput> LinkTo(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> rowsToKeep,
             Predicate<TInput> rowsIntoVoid
-        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo(target);
+        )
+        {
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
@@ -96,14 +111,28 @@ namespace EtlKit.DataFlow
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> predicate
-        ) => new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo<TConvert>(target);
+        )
+        {
+            if (predicate is null)
+                throw new ArgumentNullException(nameof(predicate));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(predicate)).LinkTo<TConvert>(target);
+        }
 
         /// <inheritdoc />
         public override IDataFlowLinkSource<TConvert> LinkTo<TConvert>(
             IDataFlowLinkTarget<TInput> target,
             Predicate<TInput> rowsToKeep,
             Predicate<TInput> rowsIntoVoid
-        ) => new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo<TConvert>(target);
+        )
+        {
+            if (rowsToKeep is null)
+                throw new ArgumentNullException(nameof(rowsToKeep));
+            if (rowsIntoVoid is null)
+                throw new ArgumentNullException(nameof(rowsIntoVoid));
+
+            return new DataFlowLinker<TInput>(this, AddOutput(rowsToKeep)).LinkTo<TConvert>(target);
+        }
 
         /// <inheritdoc />
         public override void LinkErrorTo(IDataFlowLinkTarget<EtlKitError> target) =>
@@ -131,7 +160,14 @@ namespace EtlKit.DataFlow
                 .Where(output => output.Filter is null || output.Filter(row))
                 .Select(output => output.Buffer);
             foreach (var buffer in matching)
-                buffer.Post(Clone(row));
+            {
+                // An output declines rows only after it was faulted, which happens when its target
+                // fails. Faulting the input then passes the failure to the multicast's source.
+                if (!buffer.Post(Clone(row)) && buffer.Completion.IsFaulted)
+                    ExceptionDispatchInfo
+                        .Capture(buffer.Completion.Exception!.InnerException!)
+                        .Throw();
+            }
         }
 
         private void CompleteOutputs(Task inputCompletion)

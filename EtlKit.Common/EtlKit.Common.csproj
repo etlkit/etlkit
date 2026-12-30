@@ -13,7 +13,7 @@
     </Description>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="EtlKit;EtlKit.Kafka"/>
+    <InternalsVisibleTo Include="EtlKit;EtlKit.Kafka;EtlKit.Serialization"/>
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="JetBrains.Annotations" Version="2023.3.0"/>

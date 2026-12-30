@@ -392,6 +392,105 @@ public class DataFlowPipelineTests
         Assert.Equal(Enumerable.Range(0, rowCount), Values(second.Data));
     }
 
+    // RSSL-12686: a pipeline discards the rows that match none of its links, whether its completion
+    // is read before the rows arrive, after that, or not at all.
+    [Theory]
+    [InlineData(CompletionRead.BeforeRows)]
+    [InlineData(CompletionRead.AfterRows)]
+    [InlineData(CompletionRead.Never)]
+    public async Task Pipeline_RowsMatchNoLink_AreDiscarded(CompletionRead read)
+    {
+        var pipeline = NewPassthroughPipeline();
+        var even = new MemoryDestination<ExpandoObject>();
+        pipeline.LinkTo(even, row => Value(row) % 2 == 0);
+        var source = NewSource(1_000);
+        source.LinkTo(pipeline);
+
+        var completion = read == CompletionRead.BeforeRows ? pipeline.Completion : null;
+        await source.ExecuteAsync(CancellationToken.None).ConfigureAwait(true);
+        await even.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+        if (read == CompletionRead.AfterRows)
+            completion = pipeline.Completion;
+
+        Assert.Equal(Enumerable.Range(0, 1_000).Where(v => v % 2 == 0), Values(even.Data));
+        if (completion is not null)
+            await completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+    }
+
+    // RSSL-12686
+    [Fact]
+    public async Task Pipeline_SeveralLinksWithPredicates_DiscardsOnlyRowsThatMatchNone()
+    {
+        var pipeline = NewPassthroughPipeline();
+        var first = new MemoryDestination<ExpandoObject>();
+        var second = new MemoryDestination<ExpandoObject>();
+        pipeline.LinkTo(first, row => Value(row) % 3 == 0);
+        pipeline.LinkTo(second, row => Value(row) % 3 == 1);
+        var source = NewSource(1_000);
+        source.LinkTo(pipeline);
+
+        await source.ExecuteAsync(CancellationToken.None).ConfigureAwait(true);
+        await first.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+        await second.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
+
+        Assert.Equal(Enumerable.Range(0, 1_000).Where(v => v % 3 == 0), Values(first.Data));
+        Assert.Equal(Enumerable.Range(0, 1_000).Where(v => v % 3 == 1), Values(second.Data));
+    }
+
+    // A failed target leaves rows in the pipeline; they must not keep it from completing.
+    [Fact]
+    public async Task Pipeline_LinkedTargetFailsBeforeTakingEveryRow_PipelineCompletes()
+    {
+        var pipeline = NewPassthroughPipeline();
+        var failing = new FailingBatchDestination { BatchSize = 1 };
+        pipeline.LinkTo(failing);
+        var source = NewSource(1_000);
+        source.LinkTo(pipeline);
+        var completion = pipeline.Completion;
+
+        await source.ExecuteAsync(CancellationToken.None).ConfigureAwait(true);
+
+        var error = await Assert
+            .ThrowsAnyAsync<Exception>(() => failing.Completion.WaitAsync(TimeSpan.FromSeconds(30)))
+            .ConfigureAwait(true);
+        Assert.Equal("Write failed.", error.GetBaseException().Message);
+        var finished = await Task.WhenAny(completion, Task.Delay(TimeSpan.FromSeconds(30)))
+            .ConfigureAwait(true);
+        Assert.Same(completion, finished);
+    }
+
+    private sealed class FailingBatchDestination : DataFlowBatchDestination<ExpandoObject>
+    {
+        protected override void PrepareWrite() { }
+
+        protected override void TryBulkInsertData(ExpandoObject[] data) =>
+            throw new InvalidOperationException("Write failed.");
+
+        protected override void FinishWrite() { }
+    }
+
+    public enum CompletionRead
+    {
+        BeforeRows,
+        AfterRows,
+        Never,
+    }
+
+    private static MemorySource<ExpandoObject> NewSource(int rowCount) =>
+        new() { Data = Enumerable.Range(0, rowCount).Select(i => Row("v", i)).ToList() };
+
+    private static Pipeline<ExpandoObject, ExpandoObject> NewPassthroughPipeline()
+    {
+        var context = new TestContext();
+        context.Register("PassthroughTransformation", new PassthroughTransformation(), "PT");
+        var pipeline = new Pipeline<ExpandoObject, ExpandoObject>();
+        pipeline.ReadXml(
+            XElement.Parse(@"<Pipeline><PassthroughTransformation name=""PT"" /></Pipeline>"),
+            context
+        );
+        return pipeline;
+    }
+
     private static Pipeline<ExpandoObject, ExpandoObject> NewPipelineEndingWithMulticast()
     {
         var context = new TestContext();
@@ -411,7 +510,9 @@ public class DataFlowPipelineTests
     }
 
     private static IEnumerable<int> Values(IEnumerable<ExpandoObject> rows) =>
-        rows.Select(row => (int)((IDictionary<string, object?>)row)["v"]!).Order();
+        rows.Select(Value).Order();
+
+    private static int Value(ExpandoObject row) => (int)((IDictionary<string, object?>)row)["v"]!;
 
     // ---------------------------------------------------------------------------
     // 13. Generic Pipeline<TIn,TOut> — typed steps wired and data flows through

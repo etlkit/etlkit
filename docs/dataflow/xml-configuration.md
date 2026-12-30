@@ -128,6 +128,8 @@ flattens a linear chain: list the steps as children and they are linked to each 
 - The **first child may be a source**; the remaining children are transformations chained one to the
   next.
 - A `<LinkTo>` **inside** the `<Pipeline>` routes the pipeline's output to an external destination.
+- Rows that match none of the pipeline's links are discarded. Any other component fails the flow on
+  such a row, see [Predicates](linking-execution.md#predicates).
 - Steps inside a `<Pipeline>` must **not** contain their own `<LinkTo>` — routing happens at the
   pipeline level.
 

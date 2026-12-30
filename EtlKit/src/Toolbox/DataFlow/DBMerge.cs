@@ -368,6 +368,10 @@ namespace EtlKit.DataFlow
         {
             _destinationTableLink?.Dispose();
             _destinationTableLink = Lookup.SourceBlock.LinkTo(DestinationTable.TargetBlock);
+            DataFlowLinker<TInput>.FaultSourceWhenTargetFaults(
+                Lookup.SourceBlock,
+                DestinationTable.TargetBlock
+            );
         }
 
         private void InitOutputFlow()

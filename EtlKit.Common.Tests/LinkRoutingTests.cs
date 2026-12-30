@@ -75,6 +75,31 @@ public class LinkRoutingTests
 
     // RSSL-12686
     [Fact]
+    public async Task CrossJoinFuncFails_OtherTargetOfPassingSourceFailsWithItsError()
+    {
+        var crossJoin = new CrossJoin<Row, Row, Row>(
+            (_, _) => throw new InvalidOperationException("Join failed.")
+        );
+        crossJoin.LinkTo(new MemoryDestination<Row>());
+
+        await AssertFailsWith("Join failed.", RunNextToPassingInputOf(crossJoin));
+    }
+
+    // RSSL-12686
+    [Fact]
+    public async Task TargetOfCrossJoinFails_OtherTargetOfPassingSourceFailsWithItsError()
+    {
+        var crossJoin = new CrossJoin<Row, Row, Row>((_, passing) => passing);
+        crossJoin.LinkTo(new FailingBatchDestination<Row> { BatchSize = 1 });
+
+        await AssertFailsWith(
+            FailingBatchDestination.ErrorMessage,
+            RunNextToPassingInputOf(crossJoin)
+        );
+    }
+
+    // RSSL-12686
+    [Fact]
     public async Task RowMatchesNoLink_EveryTargetFailsWithTheCause()
     {
         var source = new MemorySource<int>(Enumerable.Range(-1, 3));
@@ -206,12 +231,30 @@ public class LinkRoutingTests
         Assert.StartsWith(message, error.GetBaseException().Message);
     }
 
+    /// <summary>
+    /// Sends rows to the passing input of <paramref name="crossJoin"/> and to a healthy target
+    /// linked next to it, and returns the completion of that target.
+    /// </summary>
+    private static Task RunNextToPassingInputOf(CrossJoin<Row, Row, Row> crossJoin)
+    {
+        var healthy = new MemoryDestination<Row>();
+        var inMemorySource = new MemorySource<Row>([new Row()]);
+        var passingSource = new MemorySource<Row>(RowsUntil(healthy.Completion));
+        inMemorySource.LinkTo(crossJoin.InMemoryTarget);
+        passingSource.LinkTo(crossJoin.PassingTarget, row => row.Id % 2 == 0);
+        passingSource.LinkTo(healthy, row => row.Id % 2 != 0);
+
+        inMemorySource.Execute();
+        passingSource.Execute();
+        return healthy.Completion;
+    }
+
     private static IEnumerable<Row> RowsUntil(Task completion)
     {
         var deadline = DateTime.UtcNow + Timeout;
-        while (!completion.IsCompleted && DateTime.UtcNow < deadline)
+        for (var id = 0; !completion.IsCompleted && DateTime.UtcNow < deadline; id++)
         {
-            yield return new Row();
+            yield return new Row { Id = id };
             Thread.Sleep(1);
         }
     }

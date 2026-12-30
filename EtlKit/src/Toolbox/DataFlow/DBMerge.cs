@@ -53,6 +53,11 @@ namespace EtlKit.DataFlow
             }
         }
 
+        /// <summary>
+        /// Rows of the written batches and the rows deleted from the destination, each with its
+        /// <see cref="ChangeAction"/>. After a failure it has no rows of the batch that was not
+        /// written, so it tells which changes are already in the table.
+        /// </summary>
         public List<TInput> DeltaTable { get; set; } = new();
         public bool UseTruncateMethod
         {
@@ -83,6 +88,7 @@ namespace EtlKit.DataFlow
                 {
                     DestinationTable.BatchSize = value;
                     LinkLookupToDestinationTable();
+                    Completion = CompleteMergeAsync(DestinationTable.Completion);
                 }
             }
         }
@@ -100,6 +106,13 @@ namespace EtlKit.DataFlow
         private DbSource<TInput> DestinationTableAsSource { get; set; }
         private DbDestination<TInput> DestinationTable { get; set; }
         private IDisposable _destinationTableLink;
+        private TInput[] _currentBatch;
+
+        /// <summary>
+        /// Rows of the written batches that the source marks as deleted, until <see cref="DeltaTable"/>
+        /// gets the deleted rows.
+        /// </summary>
+        private readonly List<TInput> _deletedByWrittenBatches = new();
         private List<TInput> InputData => Lookup.LookupData;
         private Dictionary<string, TInput> InputDataDict { get; set; }
         private CustomSource<TInput> OutputSource { get; set; }
@@ -293,11 +306,7 @@ namespace EtlKit.DataFlow
 
             DestinationTable.BeforeBatchWrite = batch =>
             {
-                DeltaTable.AddRange(
-                    DeltaMode == DeltaMode.Delta
-                        ? batch.Where(row => GetChangeAction(row) != ChangeAction.Delete)
-                        : batch
-                );
+                _currentBatch = batch;
 
                 if (!UseTruncateMethod)
                 {
@@ -330,8 +339,25 @@ namespace EtlKit.DataFlow
                     .ToArray();
             };
 
+            DestinationTable.AfterBatchWrite = _ => AddCurrentBatchToDeltaTable();
+
             LinkLookupToDestinationTable();
             DestinationTable.AddPredecessorCompletion(Lookup.SourceBlock.Completion);
+        }
+
+        /// <summary>
+        /// Takes the whole batch: the rows passed to <see
+        /// cref="DataFlowBatchDestination{TInput}.AfterBatchWrite"/> lack the unchanged and deleted ones.
+        /// </summary>
+        private void AddCurrentBatchToDeltaTable()
+        {
+            foreach (var row in _currentBatch)
+            {
+                if (DeltaMode == DeltaMode.Delta && GetChangeAction(row) == ChangeAction.Delete)
+                    _deletedByWrittenBatches.Add(row);
+                else
+                    DeltaTable.Add(row);
+            }
         }
 
         /// <summary>
@@ -352,11 +378,30 @@ namespace EtlKit.DataFlow
                 () => x >= DeltaTable.Count
             );
 
-            DestinationTable.OnCompletion = () =>
+            Completion = CompleteMergeAsync(DestinationTable.Completion);
+        }
+
+        /// <summary>
+        /// Deletes the missing rows and sends <see cref="DeltaTable"/> to the output once every input
+        /// row is written. After a failure only part of the input is known, so a row that has not
+        /// arrived cannot be told from a deleted one: nothing is deleted, and the output fails with
+        /// the same error. The output does not get the written rows first, because a failed component
+        /// drops the rows it has not processed yet; they are available in <see cref="DeltaTable"/>.
+        /// </summary>
+        private async Task CompleteMergeAsync(Task rowsWritten)
+        {
+            try
             {
+                await rowsWritten.ConfigureAwait(false);
                 IdentifyAndDeleteMissingEntries();
-                OutputSource.Execute(CancellationToken.None);
-            };
+                await OutputSource.ExecuteAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                DeltaTable.AddRange(_deletedByWrittenBatches);
+                SourceBlock.Fault(e);
+                throw;
+            }
         }
 
         private TInput UpdateRowWithDeltaInfo(TInput row)
@@ -454,6 +499,7 @@ namespace EtlKit.DataFlow
                 SetChangeDate(row, DateTime.Now);
             }
             DeltaTable.AddRange(deletions);
+            _deletedByWrittenBatches.Clear();
         }
 
         private void SqlDeleteIds(IEnumerable<TInput> rowsToDelete)
@@ -487,9 +533,13 @@ namespace EtlKit.DataFlow
             return result;
         }
 
-        public void Wait() => DestinationTable.Wait();
+        public void Wait() => Completion.Wait();
 
-        public Task Completion => DestinationTable.Completion;
+        /// <summary>
+        /// Completes when the rows are written, the missing rows are deleted and the output has all
+        /// rows of <see cref="DeltaTable"/>; fails if any of this fails.
+        /// </summary>
+        public Task Completion { get; private set; }
     }
 
     /// <summary>

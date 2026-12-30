@@ -171,6 +171,9 @@ public class KafkaSourceWithKeyTests : IClassFixture<KafkaFixture>
         {
             BootstrapServers = _fixture.BootstrapAddress,
             SocketTimeoutMs = 1000,
+            // A broker that answers later than the timeout gets the message again.
+            // Idempotence keeps the retry from being stored as a second message.
+            EnableIdempotence = true,
         };
         using var producer = new ProducerBuilder<byte[], string>(config).Build();
         producer.Produce(TopicName, message);

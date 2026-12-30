@@ -301,12 +301,16 @@ namespace EtlKit.DataFlow
 
                 if (!UseTruncateMethod)
                 {
-                    SqlDeleteIds(
-                        batch.Where(row =>
+                    var replacedRows = batch
+                        .Where(row =>
                             GetChangeAction(row) != ChangeAction.Insert
                             && GetChangeAction(row) != ChangeAction.Exists
                         )
-                    );
+                        .ToArray();
+                    DestinationTable.DeleteReplacedRows =
+                        replacedRows.Length > 0
+                            ? connection => SqlDeleteIds(replacedRows, connection)
+                            : null;
                     return batch
                         .Where(row =>
                             GetChangeAction(row) == ChangeAction.Insert
@@ -447,7 +451,7 @@ namespace EtlKit.DataFlow
             else
                 deletions = InputData.Where(row => GetChangeAction(row) == null).ToList();
             if (!UseTruncateMethod)
-                SqlDeleteIds(deletions);
+                SqlDeleteIds(deletions, ConnectionManager);
             foreach (var row in deletions) //.ForEach(row =>
             {
                 SetChangeAction(row, ChangeAction.Delete);
@@ -456,7 +460,10 @@ namespace EtlKit.DataFlow
             DeltaTable.AddRange(deletions);
         }
 
-        private void SqlDeleteIds(IEnumerable<TInput> rowsToDelete)
+        private void SqlDeleteIds(
+            IEnumerable<TInput> rowsToDelete,
+            IConnectionManager connectionManager
+        )
         {
             var delete = rowsToDelete as TInput[] ?? rowsToDelete?.ToArray();
             if (delete is null or { Length: 0 })
@@ -475,6 +482,7 @@ namespace EtlKit.DataFlow
             )
             {
                 DisableLogging = true,
+                ConnectionManager = connectionManager,
             }.ExecuteNonQuery();
         }
 

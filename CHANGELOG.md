@@ -18,6 +18,10 @@ All notable changes to this project will be documented in this file.
   `new DbMerge<Row>(connection, "table") { BatchSize = 50 }`. It wrote only full batches of the
   previous size and completed successfully without the remaining rows, so with fewer than 1000 rows
   neither the table nor the component linked to `DbMerge` got anything.
+- Fixed (RSSL-12729): `DbMerge` no longer loses the rows it updates when a batch cannot be written. It
+  deleted the old rows and inserted the new ones without a common transaction, so after a failed insert
+  the table had neither. Now both happen in one transaction and the rows keep their old values. On
+  ClickHouse, which has no transactions, the rows are still lost if the server rejects the insert.
 
 <a name="2.4.0"></a>
 

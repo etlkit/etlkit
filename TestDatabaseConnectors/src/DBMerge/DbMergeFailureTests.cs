@@ -88,6 +88,37 @@ namespace EtlKit.TestDatabaseConnectors.DBMerge
             await AssertFailedWithoutDeletions(connection, merge, output, "Write failed");
         }
 
+        // RSSL-12686
+        [Theory, MemberData(nameof(Connections))]
+        public async Task WriteFails_OtherTargetOfTheSameSourceFailsWithItsError(
+            IConnectionManager connection
+        )
+        {
+            _ = new TwoColumnsTableFixture(connection, TableName);
+            var merge = new DbMerge<MyMergeRow>(connection, TableName, batchSize: 1);
+            var otherTarget = new MemoryDestination<MyMergeRow>();
+            var source = new MemorySource<MyMergeRow>(RowsUntil(otherTarget.Completion));
+            source.LinkTo(merge, row => row.FailOnRead);
+            source.LinkTo(otherTarget, row => !row.FailOnRead);
+
+            await source.ExecuteAsync(CancellationToken.None);
+
+            var error = await Assert.ThrowsAnyAsync<Exception>(
+                () => otherTarget.Completion.WaitAsync(Timeout)
+            );
+            Assert.Contains("Write failed", error.GetBaseException().ToString());
+        }
+
+        private static IEnumerable<MyMergeRow> RowsUntil(Task completion)
+        {
+            var deadline = DateTime.UtcNow + Timeout;
+            for (var key = 1; !completion.IsCompleted && DateTime.UtcNow < deadline; key++)
+            {
+                yield return new MyMergeRow { Key = key, FailOnRead = key % 2 == 0 };
+                Thread.Sleep(1);
+            }
+        }
+
         [Theory, MemberData(nameof(Connections))]
         public async Task SecondBatchFails_DeltaTableHasOnlyRowsOfFirstBatch(
             IConnectionManager connection

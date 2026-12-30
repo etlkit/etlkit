@@ -27,6 +27,20 @@ All notable changes to this project will be documented in this file.
   neither the table nor the component linked to `DbMerge` got anything.
 - Fixed (RSSL-12688): `CrossJoin` fails its output when its passing input or `CrossJoinFunc` fails. The
   destination used to complete successfully with part of the rows.
+- Fixed (RSSL-12686): a row goes to the first link whose predicate it matches, and to no other. A row
+  that a busy target postponed used to go to the next link, such as a `VoidDestination`.
+- Fixed (RSSL-12686): a failed component fails the flow. The component before it fails with the same
+  error, and so do the other components linked to it; they used to wait forever. A row that matches
+  no link fails the flow as well, with an error that names the component it came from.
+- Fixed (RSSL-12686): when one input of `MergeJoin` ends before the other, the components linked next
+  to the join by predicate get all of their rows; they used to wait forever. An error in the join
+  function fails both inputs. `MergeJoinTarget.Completion` and `Wait` follow the whole join instead of
+  throwing `NotSupportedException`.
+- Fixed (RSSL-12686): a `Pipeline` linked by predicate always discards the rows that match none of its
+  links; it used to wait forever unless its `Completion` was read.
+- Changed (RSSL-12686): `LinkTo` throws an `InvalidOperationException` when the component has already
+  started to send rows. A row used to wait for a link added later; now a row that matches no link
+  fails the flow, so add all links before executing the source.
 
 <a name="2.4.0"></a>
 

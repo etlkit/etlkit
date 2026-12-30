@@ -60,9 +60,8 @@ public class Pipeline<TIn, TOut>
     /// A task that completes when the pipeline's internal processing is done.
     /// Evaluates to <see cref="Task.CompletedTask"/> before any steps are added.
     /// On first access, lazily wires a <see cref="DataflowBlock.NullTarget{TOutput}"/> as a
-    /// fallback drain so that <c>Tail.SourceBlock.Completion</c> can fire even when no external
-    /// consumer has been linked. Any external <c>LinkTo</c> target wired before this point takes
-    /// precedence because TPL Dataflow offers messages in link-registration order.
+    /// fallback drain so that <c>Tail.SourceBlock.Completion</c> can fire when no external
+    /// consumer has been linked, or when a linked one has failed and takes no more rows.
     /// </summary>
     public Task Completion
     {
@@ -81,7 +80,8 @@ public class Pipeline<TIn, TOut>
 
     /// <summary>
     /// Returns the last step, which a link to the pipeline is made to: the step decides how its rows
-    /// are spread over the links, so a <c>Multicast</c> copies every row into each of them.
+    /// are spread over the links, so a <c>Multicast</c> copies every row into each of them. The
+    /// rows that match none of the links are discarded.
     /// </summary>
     private IDataFlowLinkSource<TOut> LinkedTail()
     {
@@ -95,8 +95,10 @@ public class Pipeline<TIn, TOut>
             ?? throw new InvalidOperationException(
                 "Cannot call LinkTo before the pipeline has steps."
             );
+        if (tail is not Multicast<TOut>)
+            LinkRouter<TOut>.For(tail.SourceBlock, TaskName).DiscardUnmatchedRows();
         // The SourceBlock of a multicast is an output of its own that no link takes rows from.
-        if (tail is Multicast<TOut> && Interlocked.Exchange(ref _multicastCopiesDrained, 1) == 0)
+        else if (Interlocked.Exchange(ref _multicastCopiesDrained, 1) == 0)
             tail.SourceBlock.LinkTo(DataflowBlock.NullTarget<TOut>());
         return tail;
     }

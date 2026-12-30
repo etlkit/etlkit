@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Dataflow;
 using EtlKit.Primitives;
@@ -142,6 +143,15 @@ namespace EtlKit.Common.DataFlow
             TargetAction = new ActionBlock<TInput[]>(WriteBatch);
             SetCompletionTask();
             Buffer.LinkTo(TargetAction, new DataflowLinkOptions { PropagateCompletion = true });
+            // A failed write faults the writer only. The batch block is what other components link
+            // to, so it has to fail as well for them to see the failure.
+            var buffer = Buffer;
+            TargetAction.Completion.ContinueWith(
+                t => ((IDataflowBlock)buffer).Fault(t.Exception!.InnerException!),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default
+            );
         }
 
         /// <summary>

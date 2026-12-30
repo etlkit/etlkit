@@ -44,6 +44,10 @@ namespace EtlKit.DataFlow
                     Transformation.TargetBlock,
                     new DataflowLinkOptions { PropagateCompletion = true }
                 );
+                DataFlowLinker<Tuple<TInput1, TInput2>>.FaultSourceWhenTargetFaults(
+                    JoinBlock,
+                    Transformation.TargetBlock
+                );
             }
         }
 
@@ -62,8 +66,8 @@ namespace EtlKit.DataFlow
         {
             Transformation = new RowTransformation<Tuple<TInput1, TInput2>, TOutput>(this);
             JoinBlock = new JoinBlock<TInput1, TInput2>();
-            Target1 = new MergeJoinTarget<TInput1>(this, JoinBlock.Target1);
-            Target2 = new MergeJoinTarget<TInput2>(this, JoinBlock.Target2);
+            Target1 = new MergeJoinTarget<TInput1>(this, JoinBlock.Target1, JoinBlock.Completion);
+            Target2 = new MergeJoinTarget<TInput2>(this, JoinBlock.Target2, JoinBlock.Completion);
         }
 
         public MergeJoin(Func<TInput1, TInput2, TOutput> mergeJoinFunc)
@@ -133,11 +137,16 @@ namespace EtlKit.DataFlow
         /// <inheritdoc />
         public void Wait()
         {
-            TargetBlock.Completion.Wait();
+            Completion.Wait();
         }
 
-        /// <inheritdoc />
-        public Task Completion => TargetBlock.Completion;
+        /// <summary>
+        /// Completes when the join has combined all the rows it can, and faults when the join or
+        /// either of its inputs fails. One side of a join has no completion of its own.
+        /// </summary>
+        public Task Completion => _joinCompletion ?? TargetBlock.Completion;
+
+        private readonly Task _joinCompletion;
 
         private List<Task> PredecessorCompletions { get; set; } = new();
 
@@ -170,6 +179,12 @@ namespace EtlKit.DataFlow
         {
             TargetBlock = joinTarget;
             CopyTaskProperties(parent);
+        }
+
+        internal MergeJoinTarget(ITask parent, ITargetBlock<TInput> joinTarget, Task joinCompletion)
+            : this(parent, joinTarget)
+        {
+            _joinCompletion = joinCompletion;
         }
     }
 

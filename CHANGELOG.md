@@ -18,6 +18,8 @@ All notable changes to this project will be documented in this file.
   `new DbMerge<Row>(connection, "table") { BatchSize = 50 }`. It wrote only full batches of the
   previous size and completed successfully without the remaining rows, so with fewer than 1000 rows
   neither the table nor the component linked to `DbMerge` got anything.
+- Fixed (RSSL-12688): `CrossJoin` fails its output when its passing input or `CrossJoinFunc` fails. The
+  destination used to complete successfully with part of the rows.
 
 <a name="2.4.0"></a>
 

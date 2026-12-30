@@ -35,6 +35,9 @@ namespace EtlKit.TestDatabaseConnectors.DBMerge
                 set => _value = value;
             }
 
+            [DeleteColumn(true)]
+            public bool IsDeleted { get; set; }
+
             public bool FailOnRead;
             private string _value;
         }
@@ -83,6 +86,64 @@ namespace EtlKit.TestDatabaseConnectors.DBMerge
 
             //Assert
             await AssertFailedWithoutDeletions(connection, merge, output, "Write failed");
+        }
+
+        [Theory, MemberData(nameof(Connections))]
+        public async Task SecondBatchFails_DeltaTableHasOnlyRowsOfFirstBatch(
+            IConnectionManager connection
+        )
+        {
+            var merge = await MergeWithFailingSecondBatch(connection, DeltaMode.Full, Row(1));
+
+            Assert.Equal(
+                new (long, ChangeAction?)[] { (1, ChangeAction.Exists), (5, ChangeAction.Insert) },
+                merge.DeltaTable.Select(row => (row.Key, row.ChangeAction))
+            );
+        }
+
+        [Theory, MemberData(nameof(Connections))]
+        public async Task SecondBatchFailsInDeltaMode_DeltaTableHasRowsDeletedByFirstBatch(
+            IConnectionManager connection
+        )
+        {
+            var merge = await MergeWithFailingSecondBatch(
+                connection,
+                DeltaMode.Delta,
+                new MyMergeRow { Key = 1, IsDeleted = true }
+            );
+
+            Assert.Equal(
+                new (long, ChangeAction?)[] { (5, ChangeAction.Insert), (1, ChangeAction.Delete) },
+                merge.DeltaTable.Select(row => (row.Key, row.ChangeAction))
+            );
+        }
+
+        private static async Task<DbMerge<MyMergeRow>> MergeWithFailingSecondBatch(
+            IConnectionManager connection,
+            DeltaMode deltaMode,
+            MyMergeRow firstRow
+        )
+        {
+            new TwoColumnsTableFixture(connection, TableName).InsertTestDataSet3();
+            var source = new MemorySource<MyMergeRow>(
+                new[]
+                {
+                    firstRow,
+                    Row(5),
+                    Row(6),
+                    new MyMergeRow { Key = 7, FailOnRead = true },
+                }
+            );
+            var merge = new DbMerge<MyMergeRow>(connection, TableName, batchSize: 2)
+            {
+                DeltaMode = deltaMode,
+            };
+            source.LinkTo(merge);
+
+            await source.ExecuteAsync(CancellationToken.None);
+
+            await Assert.ThrowsAnyAsync<Exception>(() => merge.Completion.WaitAsync(Timeout));
+            return merge;
         }
 
         private static MyMergeRow Row(int key) => new() { Key = key, Value = $"Test{key}" };

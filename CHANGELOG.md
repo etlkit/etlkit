@@ -14,10 +14,19 @@ All notable changes to this project will be documented in this file.
   `LinkTo` now gets its own output buffer, and each row is cloned into every output whose predicate
   it matches. The rows a slow destination has not taken yet wait in memory. `LinkTo` on a `Pipeline`
   links its last step, so a pipeline that ends with `Multicast` still gives every row to each target.
+- Fixed (RSSL-12721): `DbMerge` no longer deletes the rows it has not received when the data flow
+  fails. It treated every row that had not arrived before the error as deleted in the source, so in
+  `DeltaMode.Full` a failed run could empty the destination table. Now nothing is deleted after an
+  error, and the component linked to `DbMerge` fails with the same error instead of completing
+  successfully. The batches written before the error stay in the table. The linked component does
+  not get their rows; take them from `DeltaTable`, which after an error contains only the rows of the
+  written batches and no longer those of the batch that failed.
 - Fixed (RSSL-12722): `DbMerge` writes every row when `BatchSize` is set after the table name, as in
   `new DbMerge<Row>(connection, "table") { BatchSize = 50 }`. It wrote only full batches of the
   previous size and completed successfully without the remaining rows, so with fewer than 1000 rows
   neither the table nor the component linked to `DbMerge` got anything.
+- Fixed (RSSL-12688): `CrossJoin` fails its output when its passing input or `CrossJoinFunc` fails. The
+  destination used to complete successfully with part of the rows.
 - Fixed (RSSL-12729): `DbMerge` no longer loses the rows it updates when a batch cannot be written. It
   deleted the old rows and inserted the new ones without a common transaction, so after a failed insert
   the table had neither. Now both happen in one transaction and the rows keep their old values. On

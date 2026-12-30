@@ -182,6 +182,33 @@ The DeltaTable now will look like this:
 | 3 | 2019-01-01 12:00:02 | Exists (0) |
 | 4 | 2019-01-01 12:00:03 | Delete (3) |
 
+### When the data flow fails
+
+If a component before the `DbMerge` or the merge itself fails, the `DbMerge` does not delete the rows
+that are missing in the source: it has seen only a part of the source and cannot tell a deleted row
+from one that has not arrived. The batches written before the error stay in the destination table.
+`merge.Wait()` throws the error, and the component linked to the `DbMerge` fails with it as well.
+
+That component does not get the rows of the written batches. In the next run these rows come with
+the ChangeAction Exists, so a change log or a queue behind the `DbMerge` would miss their inserts and
+updates. Take them from `DeltaTable`: after a failure it contains only the rows of the written
+batches.
+
+```csharp
+try
+{
+    merge.Wait();
+}
+catch (Exception)
+{
+    SaveToChangeLog(merge.DeltaTable); // your code
+    throw;
+}
+```
+
+With the truncate method (see below) the table is emptied before the first batch is written, so after
+a failure it contains only the batches written before the error.
+
 ## Additional configurations
 
 ### Truncate instead delete

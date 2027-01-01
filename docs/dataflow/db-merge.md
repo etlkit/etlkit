@@ -128,6 +128,11 @@ First, it will delete all records marked as 'D' (Deleted) or 'U' (Updated) from 
 Then it will write the updated records 'I' and 'U' back into the destination table. (As you can see, updates are done
 by deleting and inserting the record again). Records that doesn't need to be updated are left in the destination table.
 
+The old records of a batch are deleted and the new ones are inserted in one transaction. If the batch cannot be written,
+its records keep their old values. If the connection manager already has a transaction, the `DbMerge` uses it and leaves
+the commit or rollback to you. ClickHouse has no transactions: if it rejects the insert, the old records of this batch
+are lost.
+
 In our example after doing the `DbMerge`, our destination table now looks like this:
 
 | Key | Value |

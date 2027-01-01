@@ -49,6 +49,13 @@ namespace EtlKit.DataFlow
         [CanBeNull]
         private IConnectionManager _ownBulkInsertConnectionManager;
 
+        /// <summary>
+        /// Deletes the old versions of the rows in the current batch, using the given connection.
+        /// <see langword="null"/> if the batch replaces nothing.
+        /// </summary>
+        [CanBeNull]
+        internal Action<IConnectionManager> DeleteReplacedRows { get; set; }
+
         public DbDestination()
             : this(logger: null) { }
 
@@ -144,12 +151,7 @@ namespace EtlKit.DataFlow
             {
                 TableData.ClearData();
                 ConvertAndAddRows(data);
-                var sql = new SqlTask(this, "Execute Bulk insert")
-                {
-                    DisableLogging = true,
-                    ConnectionManager = BulkInsertConnectionManager,
-                };
-                sql.BulkInsert(TableData, DestinationTableDefinition.Name);
+                WriteTableData();
             }
             catch (Exception e)
             {
@@ -158,6 +160,53 @@ namespace EtlKit.DataFlow
                 ErrorHandler.Send(e, ErrorHandler.ConvertErrorData(data));
             }
         }
+
+        /// <summary>
+        /// Writes <see cref="TableData"/>. Rows that replace old ones are deleted and inserted in one
+        /// transaction, so a failed insert leaves the old rows in the table. A transaction of the
+        /// caller is used as it is and is never completed here. ClickHouse has no transactions: there
+        /// the old rows stay deleted if the insert fails.
+        /// </summary>
+        private void WriteTableData()
+        {
+            if (DeleteReplacedRows is null)
+            {
+                BulkInsert(BulkInsertConnectionManager);
+                return;
+            }
+
+            if (
+                DbConnectionManager.Transaction != null
+                || DbConnectionManager.ConnectionManagerType == ConnectionManagerType.ClickHouse
+            )
+            {
+                DeleteReplacedRows(DbConnectionManager);
+                BulkInsert(BulkInsertConnectionManager);
+                return;
+            }
+
+            var connection = DbConnectionManager.CloneIfAllowed();
+            try
+            {
+                connection.BeginTransaction();
+                DeleteReplacedRows(connection);
+                BulkInsert(connection);
+                connection.CommitTransaction();
+            }
+            finally
+            {
+                // Rolls back unless committed. RollbackTransaction would throw, and hide the original
+                // error, if the server has already rolled back.
+                connection.CloseTransaction();
+            }
+        }
+
+        private void BulkInsert(IConnectionManager connection) =>
+            new SqlTask(this, "Execute Bulk insert")
+            {
+                DisableLogging = true,
+                ConnectionManager = connection,
+            }.BulkInsert(TableData, DestinationTableDefinition.Name);
 
         protected override void FinishWrite()
         {

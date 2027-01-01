@@ -41,6 +41,10 @@ All notable changes to this project will be documented in this file.
 - Changed (RSSL-12686): `LinkTo` throws an `InvalidOperationException` when the component has already
   started to send rows. A row used to wait for a link added later; now a row that matches no link
   fails the flow, so add all links before executing the source.
+- Fixed (RSSL-12729): `DbMerge` no longer loses the rows it updates when a batch cannot be written. It
+  deleted the old rows and inserted the new ones without a common transaction, so after a failed insert
+  the table had neither. Now both happen in one transaction and the rows keep their old values. On
+  ClickHouse, which has no transactions, the rows are still lost if the server rejects the insert.
 
 <a name="2.4.0"></a>
 
